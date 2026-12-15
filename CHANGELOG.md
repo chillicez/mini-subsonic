@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.2 (2026-12-16)
+
+### Features
+- **Android 客户端全面兼容**（适配 `Subsonic Player` 与 `Symfonium`）：
+  - 新增 `getUser`、`getGenres`、`getSongsByGenre`、`getRandomSongs`、`getAlbumList`（v1）、`getMusicDirectory`（支持 `ar-<id>` / `al-<id>`）。
+  - 新增 `getPlaylists`、`getStarred`、`getStarred2`、`scrobble`、`getInternetRadioStations`、`getBookmarks`、`getNowPlaying`、`getArtistInfo2`、`getAlbumInfo2`、`getSimilarSongs2`、`getTopSongs`。
+  - 专辑与曲目响应补齐 `created` 时间戳字段；`getAlbumList(2)` 支持 `type=starred`。
+  - 新增未覆盖 `/rest/*` 接口的 `WARN` 级别诊断日志（`unhandled rest endpoint`）与 19 个端点的 XML/JSON 集成测试。
+
 ## v0.1 (2026-12-16)
 
 ### Features

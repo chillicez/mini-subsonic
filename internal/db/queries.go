@@ -60,7 +60,7 @@ func (s *Store) GetArtistByID(id int64) (*ArtistRecord, error) {
 func (s *Store) ListAlbumsByArtist(artistID int64) ([]AlbumRecord, error) {
 	rows, err := s.DB.Query(`
 		SELECT id, artist_id, name, artist_name, dir_path, year, genre,
-		       cover_source_type, cover_source_path, song_count, duration_sec
+		       cover_source_type, cover_source_path, song_count, duration_sec, created_at
 		FROM albums
 		WHERE artist_id = ?
 		ORDER BY year ASC, name COLLATE NOCASE ASC
@@ -77,12 +77,12 @@ func (s *Store) GetAlbumByID(id int64) (*AlbumRecord, error) {
 	var a AlbumRecord
 	err := s.DB.QueryRow(`
 		SELECT id, artist_id, name, artist_name, dir_path, year, genre,
-		       cover_source_type, cover_source_path, song_count, duration_sec
+		       cover_source_type, cover_source_path, song_count, duration_sec, created_at
 		FROM albums
 		WHERE id = ?
 	`, id).Scan(
 		&a.ID, &a.ArtistID, &a.Name, &a.ArtistName, &a.DirPath, &a.Year, &a.Genre,
-		&a.CoverSourceType, &a.CoverSourcePath, &a.SongCount, &a.DurationSec,
+		&a.CoverSourceType, &a.CoverSourcePath, &a.SongCount, &a.DurationSec, &a.CreatedAt,
 	)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -129,6 +129,8 @@ func (s *Store) ListAlbumsQuery(opt AlbumListOptions) ([]AlbumRecord, error) {
 				orderBy = "year DESC, name COLLATE NOCASE ASC"
 			}
 		}
+	case "starred":
+		return nil, nil
 	case "bygenre":
 		if opt.Genre != "" {
 			where = append(where, "LOWER(genre) = LOWER(?)")
@@ -140,7 +142,7 @@ func (s *Store) ListAlbumsQuery(opt AlbumListOptions) ([]AlbumRecord, error) {
 
 	q := `
 		SELECT id, artist_id, name, artist_name, dir_path, year, genre,
-		       cover_source_type, cover_source_path, song_count, duration_sec
+		       cover_source_type, cover_source_path, song_count, duration_sec, created_at
 		FROM albums
 	`
 	if len(where) > 0 {
@@ -165,14 +167,14 @@ func (s *Store) GetSongByID(id int64) (*SongRecord, error) {
 		SELECT id, album_id, artist_id, source_path, cue_index, track_no, disc_no,
 		       title, artist, album, album_artist, year, genre,
 		       duration_sec, start_sec, end_sec, is_cue_track,
-		       suffix, bit_rate, sample_rate, channels, size_bytes, content_type, file_mtime
+		       suffix, bit_rate, sample_rate, channels, size_bytes, content_type, file_mtime, created_at
 		FROM songs
 		WHERE id = ?
 	`, id).Scan(
 		&rec.ID, &rec.AlbumID, &rec.ArtistID, &rec.SourcePath, &rec.CueIndex, &rec.TrackNo, &rec.DiscNo,
 		&rec.Title, &rec.Artist, &rec.Album, &rec.AlbumArtist, &rec.Year, &rec.Genre,
 		&rec.DurationSec, &rec.StartSec, &rec.EndSec, &isCue,
-		&rec.Suffix, &rec.BitRate, &rec.SampleRate, &rec.Channels, &rec.SizeBytes, &rec.ContentType, &rec.FileMtime,
+		&rec.Suffix, &rec.BitRate, &rec.SampleRate, &rec.Channels, &rec.SizeBytes, &rec.ContentType, &rec.FileMtime, &rec.CreatedAt,
 	)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -236,7 +238,7 @@ func (s *Store) SearchAlbums(query string, limit, offset int) ([]AlbumRecord, er
 	like := escapeLike(query)
 	rows, err := s.DB.Query(`
 		SELECT id, artist_id, name, artist_name, dir_path, year, genre,
-		       cover_source_type, cover_source_path, song_count, duration_sec
+		       cover_source_type, cover_source_path, song_count, duration_sec, created_at
 		FROM albums
 		WHERE name LIKE ? ESCAPE '\' COLLATE NOCASE OR artist_name LIKE ? ESCAPE '\' COLLATE NOCASE
 		ORDER BY name COLLATE NOCASE ASC
@@ -259,7 +261,7 @@ func (s *Store) SearchSongs(query string, limit, offset int) ([]SongRecord, erro
 		SELECT id, album_id, artist_id, source_path, cue_index, track_no, disc_no,
 		       title, artist, album, album_artist, year, genre,
 		       duration_sec, start_sec, end_sec, is_cue_track,
-		       suffix, bit_rate, sample_rate, channels, size_bytes, content_type, file_mtime
+		       suffix, bit_rate, sample_rate, channels, size_bytes, content_type, file_mtime, created_at
 		FROM songs
 		WHERE title LIKE ? ESCAPE '\' COLLATE NOCASE
 		   OR artist LIKE ? ESCAPE '\' COLLATE NOCASE
@@ -280,7 +282,7 @@ func (s *Store) SearchSongs(query string, limit, offset int) ([]SongRecord, erro
 			&rec.ID, &rec.AlbumID, &rec.ArtistID, &rec.SourcePath, &rec.CueIndex, &rec.TrackNo, &rec.DiscNo,
 			&rec.Title, &rec.Artist, &rec.Album, &rec.AlbumArtist, &rec.Year, &rec.Genre,
 			&rec.DurationSec, &rec.StartSec, &rec.EndSec, &isCue,
-			&rec.Suffix, &rec.BitRate, &rec.SampleRate, &rec.Channels, &rec.SizeBytes, &rec.ContentType, &rec.FileMtime,
+			&rec.Suffix, &rec.BitRate, &rec.SampleRate, &rec.Channels, &rec.SizeBytes, &rec.ContentType, &rec.FileMtime, &rec.CreatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -296,7 +298,7 @@ func scanAlbums(rows *sql.Rows) ([]AlbumRecord, error) {
 		var a AlbumRecord
 		if err := rows.Scan(
 			&a.ID, &a.ArtistID, &a.Name, &a.ArtistName, &a.DirPath, &a.Year, &a.Genre,
-			&a.CoverSourceType, &a.CoverSourcePath, &a.SongCount, &a.DurationSec,
+			&a.CoverSourceType, &a.CoverSourcePath, &a.SongCount, &a.DurationSec, &a.CreatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -401,6 +403,119 @@ func (s *Store) LookupAlbumCoverTypes(ids []int64) (map[int64]string, error) {
 			return nil, err
 		}
 		out[id] = ct
+	}
+	return out, rows.Err()
+}
+
+type GenreRecord struct {
+	Name       string
+	SongCount  int
+	AlbumCount int
+}
+
+func (s *Store) ListGenres() ([]GenreRecord, error) {
+	rows, err := s.DB.Query(`
+		SELECT genre, COUNT(*) AS song_count, COUNT(DISTINCT album_id) AS album_count
+		FROM songs
+		WHERE TRIM(genre) != ''
+		GROUP BY genre COLLATE NOCASE
+		ORDER BY genre COLLATE NOCASE ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []GenreRecord
+	for rows.Next() {
+		var g GenreRecord
+		if err := rows.Scan(&g.Name, &g.SongCount, &g.AlbumCount); err != nil {
+			return nil, err
+		}
+		out = append(out, g)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ListSongsByGenre(genre string, limit, offset int) ([]SongRecord, error) {
+	if limit <= 0 {
+		limit = 10
+	}
+	limit, offset = clampLimitOffset(limit, offset)
+	rows, err := s.DB.Query(`
+		SELECT id, album_id, artist_id, source_path, cue_index, track_no, disc_no,
+		       title, artist, album, album_artist, year, genre,
+		       duration_sec, start_sec, end_sec, is_cue_track,
+		       suffix, bit_rate, sample_rate, channels, size_bytes, content_type, file_mtime, created_at
+		FROM songs
+		WHERE LOWER(genre) = LOWER(?)
+		ORDER BY album_id ASC, disc_no ASC, track_no ASC
+		LIMIT ? OFFSET ?
+	`, genre, limit, offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanSongs(rows)
+}
+
+func (s *Store) ListRandomSongs(size int, genre string, fromYear, toYear int) ([]SongRecord, error) {
+	if size <= 0 {
+		size = 10
+	}
+	if size > 500 {
+		size = 500
+	}
+	var where []string
+	var args []any
+	if genre != "" {
+		where = append(where, "LOWER(genre) = LOWER(?)")
+		args = append(args, genre)
+	}
+	if fromYear > 0 {
+		where = append(where, "year >= ?")
+		args = append(args, fromYear)
+	}
+	if toYear > 0 {
+		where = append(where, "year <= ?")
+		args = append(args, toYear)
+	}
+	q := `
+		SELECT id, album_id, artist_id, source_path, cue_index, track_no, disc_no,
+		       title, artist, album, album_artist, year, genre,
+		       duration_sec, start_sec, end_sec, is_cue_track,
+		       suffix, bit_rate, sample_rate, channels, size_bytes, content_type, file_mtime, created_at
+		FROM songs
+	`
+	if len(where) > 0 {
+		q += " WHERE " + strings.Join(where, " AND ")
+	}
+	q += " ORDER BY RANDOM() LIMIT ?"
+	args = append(args, size)
+
+	rows, err := s.DB.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanSongs(rows)
+}
+
+func scanSongs(rows *sql.Rows) ([]SongRecord, error) {
+	var out []SongRecord
+	for rows.Next() {
+		var rec SongRecord
+		var isCue int
+		if err := rows.Scan(
+			&rec.ID, &rec.AlbumID, &rec.ArtistID, &rec.SourcePath, &rec.CueIndex, &rec.TrackNo, &rec.DiscNo,
+			&rec.Title, &rec.Artist, &rec.Album, &rec.AlbumArtist, &rec.Year, &rec.Genre,
+			&rec.DurationSec, &rec.StartSec, &rec.EndSec, &isCue,
+			&rec.Suffix, &rec.BitRate, &rec.SampleRate, &rec.Channels, &rec.SizeBytes, &rec.ContentType, &rec.FileMtime, &rec.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		rec.IsCueTrack = isCue == 1
+		out = append(out, rec)
 	}
 	return out, rows.Err()
 }

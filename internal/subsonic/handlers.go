@@ -64,7 +64,7 @@ func (s *Server) handleGetIndexes(w http.ResponseWriter, r *http.Request) {
 	resp.Indexes = &Indexes{
 		LastModified:    time.Now().UnixMilli(),
 		IgnoredArticles: "",
-		Index:           groupArtistsByIndex(artists),
+		Index:           groupArtistsByIndex(artists, true),
 	}
 	s.writeResponse(w, r, resp)
 }
@@ -78,7 +78,7 @@ func (s *Server) handleGetArtists(w http.ResponseWriter, r *http.Request) {
 	resp := okResponse()
 	resp.Artists = &ArtistsID3{
 		IgnoredArticles: "",
-		Index:           groupArtistsByIndex(artists),
+		Index:           groupArtistsByIndex(artists, false),
 	}
 	s.writeResponse(w, r, resp)
 }
@@ -154,6 +154,7 @@ func (s *Server) handleGetAlbum(w http.ResponseWriter, r *http.Request) {
 		Duration:  int(math.Round(album.DurationSec)),
 		Year:      album.Year,
 		Genre:     album.Genre,
+		Created:   album.CreatedAt,
 		Song:      outSongs,
 	}
 	s.writeResponse(w, r, resp)
@@ -308,6 +309,7 @@ func toAlbumID3(a db.AlbumRecord) AlbumID3 {
 		Duration:  int(math.Round(a.DurationSec)),
 		Year:      a.Year,
 		Genre:     a.Genre,
+		Created:   a.CreatedAt,
 	}
 }
 
@@ -338,6 +340,7 @@ func (s *Server) toChild(sg db.SongRecord, coverID string, whitelisted bool) Chi
 		ArtistID:     formatArtistID(sg.ArtistID),
 		Type:         "music",
 		IsVideo:      false,
+		Created:      sg.CreatedAt,
 		SamplingRate: sg.SampleRate,
 		ChannelCount: sg.Channels,
 	}
@@ -391,7 +394,7 @@ func targetTranscodeType(format string) (suffix, contentType string) {
 	}
 }
 
-func groupArtistsByIndex(artists []db.ArtistRecord) []Index {
+func groupArtistsByIndex(artists []db.ArtistRecord, prefixID bool) []Index {
 	buckets := make(map[string][]ArtistID3)
 	for _, a := range artists {
 		key := "#"
@@ -402,8 +405,12 @@ func groupArtistsByIndex(artists []db.ArtistRecord) []Index {
 			}
 			break
 		}
+		idStr := formatArtistID(a.ID)
+		if prefixID {
+			idStr = fmt.Sprintf("ar-%d", a.ID)
+		}
 		buckets[key] = append(buckets[key], ArtistID3{
-			ID:         formatArtistID(a.ID),
+			ID:         idStr,
 			Name:       a.Name,
 			AlbumCount: a.AlbumCount,
 		})
@@ -485,5 +492,299 @@ func (s *Server) writeScanStatus(w http.ResponseWriter, r *http.Request) {
 		FolderCount: 1,
 		LastScan:    lastScan,
 	}
+	s.writeResponse(w, r, resp)
+}
+
+func toAlbumChild(a db.AlbumRecord) Child {
+	return Child{
+		ID:       fmt.Sprintf("al-%d", a.ID),
+		Parent:   fmt.Sprintf("ar-%d", a.ArtistID),
+		IsDir:    true,
+		Title:    a.Name,
+		Album:    a.Name,
+		Artist:   a.ArtistName,
+		Year:     a.Year,
+		Genre:    a.Genre,
+		CoverArt: albumCoverID(a),
+		Duration: int(math.Round(a.DurationSec)),
+		AlbumID:  formatAlbumID(a.ID),
+		ArtistID: formatArtistID(a.ArtistID),
+		Created:  a.CreatedAt,
+	}
+}
+
+func (s *Server) handleGetAlbumList(w http.ResponseWriter, r *http.Request) {
+	listType := strings.TrimSpace(r.FormValue("type"))
+	if listType == "" {
+		listType = "alphabeticalByName"
+	}
+	albums, err := s.store.ListAlbumsQuery(db.AlbumListOptions{
+		Type:     listType,
+		Size:     parseIntDefault(r.FormValue("size"), 10),
+		Offset:   parseIntDefault(r.FormValue("offset"), 0),
+		FromYear: parseIntDefault(r.FormValue("fromYear"), 0),
+		ToYear:   parseIntDefault(r.FormValue("toYear"), 0),
+		Genre:    strings.TrimSpace(r.FormValue("genre")),
+	})
+	if err != nil {
+		s.writeResponse(w, r, errResponse(0, err.Error()))
+		return
+	}
+	out := make([]Child, 0, len(albums))
+	for _, a := range albums {
+		out = append(out, toAlbumChild(a))
+	}
+	resp := okResponse()
+	resp.AlbumList = &AlbumList{Album: out}
+	s.writeResponse(w, r, resp)
+}
+
+func (s *Server) handleGetMusicDirectory(w http.ResponseWriter, r *http.Request) {
+	rawID := strings.TrimSpace(r.FormValue("id"))
+	id, ok := parseIDParam(rawID)
+	if !ok {
+		s.writeResponse(w, r, errResponse(10, "Missing or invalid parameter 'id'"))
+		return
+	}
+
+	if strings.HasPrefix(rawID, "ar-") {
+		artist, err := s.store.GetArtistByID(id)
+		if err != nil {
+			s.writeResponse(w, r, errResponse(0, err.Error()))
+			return
+		}
+		if artist == nil {
+			s.writeResponse(w, r, errResponse(70, "Directory not found"))
+			return
+		}
+		albums, err := s.store.ListAlbumsByArtist(artist.ID)
+		if err != nil {
+			s.writeResponse(w, r, errResponse(0, err.Error()))
+			return
+		}
+		children := make([]Child, 0, len(albums))
+		for _, a := range albums {
+			children = append(children, toAlbumChild(a))
+		}
+		resp := okResponse()
+		resp.Directory = &Directory{ID: rawID, Name: artist.Name, Child: children}
+		s.writeResponse(w, r, resp)
+		return
+	}
+
+	album, err := s.store.GetAlbumByID(id)
+	if err != nil {
+		s.writeResponse(w, r, errResponse(0, err.Error()))
+		return
+	}
+	if album != nil {
+		songs, err := s.store.ListSongsByAlbum(album.ID)
+		if err != nil {
+			s.writeResponse(w, r, errResponse(0, err.Error()))
+			return
+		}
+		whitelisted := s.isWhitelisted(r)
+		coverID := albumCoverID(*album)
+		children := make([]Child, 0, len(songs))
+		for _, sg := range songs {
+			children = append(children, s.toChild(sg, coverID, whitelisted))
+		}
+		resp := okResponse()
+		resp.Directory = &Directory{
+			ID:     rawID,
+			Parent: fmt.Sprintf("ar-%d", album.ArtistID),
+			Name:   album.Name,
+			Child:  children,
+		}
+		s.writeResponse(w, r, resp)
+		return
+	}
+
+	artist, err := s.store.GetArtistByID(id)
+	if err != nil {
+		s.writeResponse(w, r, errResponse(0, err.Error()))
+		return
+	}
+	if artist == nil {
+		s.writeResponse(w, r, errResponse(70, "Directory not found"))
+		return
+	}
+	albums, err := s.store.ListAlbumsByArtist(artist.ID)
+	if err != nil {
+		s.writeResponse(w, r, errResponse(0, err.Error()))
+		return
+	}
+	children := make([]Child, 0, len(albums))
+	for _, a := range albums {
+		children = append(children, toAlbumChild(a))
+	}
+	resp := okResponse()
+	resp.Directory = &Directory{ID: rawID, Name: artist.Name, Child: children}
+	s.writeResponse(w, r, resp)
+}
+
+func (s *Server) handleGetGenres(w http.ResponseWriter, r *http.Request) {
+	genres, err := s.store.ListGenres()
+	if err != nil {
+		s.writeResponse(w, r, errResponse(0, err.Error()))
+		return
+	}
+	out := make([]Genre, 0, len(genres))
+	for _, g := range genres {
+		out = append(out, Genre{Value: g.Name, SongCount: g.SongCount, AlbumCount: g.AlbumCount})
+	}
+	resp := okResponse()
+	resp.Genres = &Genres{Genre: out}
+	s.writeResponse(w, r, resp)
+}
+
+func (s *Server) handleGetSongsByGenre(w http.ResponseWriter, r *http.Request) {
+	genre := strings.TrimSpace(r.FormValue("genre"))
+	if genre == "" {
+		s.writeResponse(w, r, errResponse(10, "Missing parameter 'genre'"))
+		return
+	}
+	songs, err := s.store.ListSongsByGenre(genre, parseIntDefault(r.FormValue("count"), 10), parseIntDefault(r.FormValue("offset"), 0))
+	if err != nil {
+		s.writeResponse(w, r, errResponse(0, err.Error()))
+		return
+	}
+	resp := okResponse()
+	resp.SongsByGenre = &SongsList{Song: s.songsToChildren(r, songs)}
+	s.writeResponse(w, r, resp)
+}
+
+func (s *Server) handleGetRandomSongs(w http.ResponseWriter, r *http.Request) {
+	songs, err := s.store.ListRandomSongs(
+		parseIntDefault(r.FormValue("size"), 10),
+		strings.TrimSpace(r.FormValue("genre")),
+		parseIntDefault(r.FormValue("fromYear"), 0),
+		parseIntDefault(r.FormValue("toYear"), 0),
+	)
+	if err != nil {
+		s.writeResponse(w, r, errResponse(0, err.Error()))
+		return
+	}
+	resp := okResponse()
+	resp.RandomSongs = &SongsList{Song: s.songsToChildren(r, songs)}
+	s.writeResponse(w, r, resp)
+}
+
+func (s *Server) songsToChildren(r *http.Request, songs []db.SongRecord) []Child {
+	if len(songs) == 0 {
+		return nil
+	}
+	seen := make(map[int64]bool)
+	var ids []int64
+	for _, sg := range songs {
+		if !seen[sg.AlbumID] {
+			seen[sg.AlbumID] = true
+			ids = append(ids, sg.AlbumID)
+		}
+	}
+	coverMap := make(map[int64]string, len(ids))
+	if types, err := s.store.LookupAlbumCoverTypes(ids); err == nil {
+		for id, ct := range types {
+			if ct != "" && ct != "none" {
+				coverMap[id] = fmt.Sprintf("al-%d", id)
+			}
+		}
+	}
+	whitelisted := s.isWhitelisted(r)
+	out := make([]Child, 0, len(songs))
+	for _, sg := range songs {
+		out = append(out, s.toChild(sg, coverMap[sg.AlbumID], whitelisted))
+	}
+	return out
+}
+
+func (s *Server) handleGetUser(w http.ResponseWriter, r *http.Request) {
+	username := strings.TrimSpace(r.FormValue("username"))
+	if username == "" {
+		username = strings.TrimSpace(r.FormValue("u"))
+	}
+	resp := okResponse()
+	resp.User = &User{
+		Username:            username,
+		Email:               "local@mini-subsonic",
+		ScrobblingEnabled:   true,
+		AdminRole:           true,
+		SettingsRole:        true,
+		DownloadRole:        true,
+		UploadRole:          false,
+		PlaylistRole:        true,
+		CoverArtRole:        true,
+		CommentRole:         true,
+		PodcastRole:         false,
+		StreamRole:          true,
+		JukeboxRole:         false,
+		ShareRole:           false,
+		VideoConversionRole: false,
+		Folder:              []int{1},
+	}
+	s.writeResponse(w, r, resp)
+}
+
+func (s *Server) handleGetPlaylists(w http.ResponseWriter, r *http.Request) {
+	resp := okResponse()
+	resp.Playlists = &Playlists{}
+	s.writeResponse(w, r, resp)
+}
+
+func (s *Server) handleGetStarred(w http.ResponseWriter, r *http.Request) {
+	resp := okResponse()
+	resp.Starred = &Starred{}
+	s.writeResponse(w, r, resp)
+}
+
+func (s *Server) handleGetStarred2(w http.ResponseWriter, r *http.Request) {
+	resp := okResponse()
+	resp.Starred2 = &Starred2{}
+	s.writeResponse(w, r, resp)
+}
+
+func (s *Server) handleScrobble(w http.ResponseWriter, r *http.Request) {
+	s.writeResponse(w, r, okResponse())
+}
+
+func (s *Server) handleGetInternetRadioStations(w http.ResponseWriter, r *http.Request) {
+	resp := okResponse()
+	resp.InternetRadioStations = &EmptyContainer{}
+	s.writeResponse(w, r, resp)
+}
+
+func (s *Server) handleGetBookmarks(w http.ResponseWriter, r *http.Request) {
+	resp := okResponse()
+	resp.Bookmarks = &EmptyContainer{}
+	s.writeResponse(w, r, resp)
+}
+
+func (s *Server) handleGetNowPlaying(w http.ResponseWriter, r *http.Request) {
+	resp := okResponse()
+	resp.NowPlaying = &EmptyContainer{}
+	s.writeResponse(w, r, resp)
+}
+
+func (s *Server) handleGetArtistInfo2(w http.ResponseWriter, r *http.Request) {
+	resp := okResponse()
+	resp.ArtistInfo2 = &EmptyContainer{}
+	s.writeResponse(w, r, resp)
+}
+
+func (s *Server) handleGetAlbumInfo2(w http.ResponseWriter, r *http.Request) {
+	resp := okResponse()
+	resp.AlbumInfo = &EmptyContainer{}
+	s.writeResponse(w, r, resp)
+}
+
+func (s *Server) handleGetSimilarSongs2(w http.ResponseWriter, r *http.Request) {
+	resp := okResponse()
+	resp.SimilarSongs2 = &SongsList{}
+	s.writeResponse(w, r, resp)
+}
+
+func (s *Server) handleGetTopSongs(w http.ResponseWriter, r *http.Request) {
+	resp := okResponse()
+	resp.TopSongs = &SongsList{}
 	s.writeResponse(w, r, resp)
 }

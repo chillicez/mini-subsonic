@@ -19,6 +19,7 @@ type AlbumRecord struct {
 	CoverSourcePath string
 	SongCount       int
 	DurationSec     float64
+	CreatedAt       string
 }
 
 type SongRecord struct {
@@ -46,6 +47,7 @@ type SongRecord struct {
 	SizeBytes   int64
 	ContentType string
 	FileMtime   int64
+	CreatedAt   string
 }
 
 func nowISO() string {
@@ -235,7 +237,7 @@ func PruneAndRecompute(tx *sql.Tx, seenSongIDs map[int64]struct{}) (deletedSongs
 func (s *Store) ListAlbums() ([]AlbumRecord, error) {
 	rows, err := s.DB.Query(`
 		SELECT id, artist_id, name, artist_name, dir_path, year, genre,
-		       cover_source_type, cover_source_path, song_count, duration_sec
+		       cover_source_type, cover_source_path, song_count, duration_sec, created_at
 		FROM albums
 		ORDER BY dir_path ASC, name ASC
 	`)
@@ -249,7 +251,7 @@ func (s *Store) ListAlbums() ([]AlbumRecord, error) {
 		var a AlbumRecord
 		if err := rows.Scan(
 			&a.ID, &a.ArtistID, &a.Name, &a.ArtistName, &a.DirPath, &a.Year, &a.Genre,
-			&a.CoverSourceType, &a.CoverSourcePath, &a.SongCount, &a.DurationSec,
+			&a.CoverSourceType, &a.CoverSourcePath, &a.SongCount, &a.DurationSec, &a.CreatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -263,7 +265,7 @@ func (s *Store) ListSongsByAlbum(albumID int64) ([]SongRecord, error) {
 		SELECT id, album_id, artist_id, source_path, cue_index, track_no, disc_no,
 		       title, artist, album, album_artist, year, genre,
 		       duration_sec, start_sec, end_sec, is_cue_track,
-		       suffix, bit_rate, sample_rate, channels, size_bytes, content_type, file_mtime
+		       suffix, bit_rate, sample_rate, channels, size_bytes, content_type, file_mtime, created_at
 		FROM songs
 		WHERE album_id = ?
 		ORDER BY disc_no ASC, track_no ASC, id ASC
@@ -281,7 +283,7 @@ func (s *Store) ListSongsByAlbum(albumID int64) ([]SongRecord, error) {
 			&rec.ID, &rec.AlbumID, &rec.ArtistID, &rec.SourcePath, &rec.CueIndex, &rec.TrackNo, &rec.DiscNo,
 			&rec.Title, &rec.Artist, &rec.Album, &rec.AlbumArtist, &rec.Year, &rec.Genre,
 			&rec.DurationSec, &rec.StartSec, &rec.EndSec, &isCue,
-			&rec.Suffix, &rec.BitRate, &rec.SampleRate, &rec.Channels, &rec.SizeBytes, &rec.ContentType, &rec.FileMtime,
+			&rec.Suffix, &rec.BitRate, &rec.SampleRate, &rec.Channels, &rec.SizeBytes, &rec.ContentType, &rec.FileMtime, &rec.CreatedAt,
 		); err != nil {
 			return nil, err
 		}

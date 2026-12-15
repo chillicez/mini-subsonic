@@ -14,25 +14,41 @@ type jsonEnvelope struct {
 }
 
 type Response struct {
-	XMLName         xml.Name                `xml:"subsonic-response" json:"-"`
-	Xmlns           string                  `xml:"xmlns,attr" json:"-"`
-	Status          string                  `xml:"status,attr" json:"status"`
-	Version         string                  `xml:"version,attr" json:"version"`
-	Type            string                  `xml:"type,attr" json:"type"`
-	ServerVersion   string                  `xml:"serverVersion,attr" json:"serverVersion"`
-	OpenSubsonic    bool                    `xml:"openSubsonic,attr" json:"openSubsonic"`
-	Error           *APIError               `xml:"error,omitempty" json:"error,omitempty"`
-	License         *License                `xml:"license,omitempty" json:"license,omitempty"`
-	OpenSubsonicExt []OpenSubsonicExtension `xml:"openSubsonicExtensions,omitempty" json:"openSubsonicExtensions,omitempty"`
-	MusicFolders    *MusicFolders           `xml:"musicFolders,omitempty" json:"musicFolders,omitempty"`
-	Indexes         *Indexes                `xml:"indexes,omitempty" json:"indexes,omitempty"`
-	Artists         *ArtistsID3             `xml:"artists,omitempty" json:"artists,omitempty"`
-	Artist          *ArtistWithAlbumsID3    `xml:"artist,omitempty" json:"artist,omitempty"`
-	Album           *AlbumWithSongsID3      `xml:"album,omitempty" json:"album,omitempty"`
-	AlbumList2      *AlbumList2             `xml:"albumList2,omitempty" json:"albumList2,omitempty"`
-	Song            *Child                  `xml:"song,omitempty" json:"song,omitempty"`
-	SearchResult3   *SearchResult3          `xml:"searchResult3,omitempty" json:"searchResult3,omitempty"`
-	ScanStatus      *ScanStatus             `xml:"scanStatus,omitempty" json:"scanStatus,omitempty"`
+	XMLName               xml.Name                `xml:"subsonic-response" json:"-"`
+	Xmlns                 string                  `xml:"xmlns,attr" json:"-"`
+	Status                string                  `xml:"status,attr" json:"status"`
+	Version               string                  `xml:"version,attr" json:"version"`
+	Type                  string                  `xml:"type,attr" json:"type"`
+	ServerVersion         string                  `xml:"serverVersion,attr" json:"serverVersion"`
+	OpenSubsonic          bool                    `xml:"openSubsonic,attr" json:"openSubsonic"`
+	Error                 *APIError               `xml:"error,omitempty" json:"error,omitempty"`
+	License               *License                `xml:"license,omitempty" json:"license,omitempty"`
+	OpenSubsonicExt       []OpenSubsonicExtension `xml:"openSubsonicExtensions,omitempty" json:"openSubsonicExtensions,omitempty"`
+	MusicFolders          *MusicFolders           `xml:"musicFolders,omitempty" json:"musicFolders,omitempty"`
+	Indexes               *Indexes                `xml:"indexes,omitempty" json:"indexes,omitempty"`
+	Artists               *ArtistsID3             `xml:"artists,omitempty" json:"artists,omitempty"`
+	Artist                *ArtistWithAlbumsID3    `xml:"artist,omitempty" json:"artist,omitempty"`
+	Album                 *AlbumWithSongsID3      `xml:"album,omitempty" json:"album,omitempty"`
+	AlbumList             *AlbumList              `xml:"albumList,omitempty" json:"albumList,omitempty"`
+	AlbumList2            *AlbumList2             `xml:"albumList2,omitempty" json:"albumList2,omitempty"`
+	Directory             *Directory              `xml:"directory,omitempty" json:"directory,omitempty"`
+	Song                  *Child                  `xml:"song,omitempty" json:"song,omitempty"`
+	RandomSongs           *SongsList              `xml:"randomSongs,omitempty" json:"randomSongs,omitempty"`
+	SongsByGenre          *SongsList              `xml:"songsByGenre,omitempty" json:"songsByGenre,omitempty"`
+	SimilarSongs2         *SongsList              `xml:"similarSongs2,omitempty" json:"similarSongs2,omitempty"`
+	TopSongs              *SongsList              `xml:"topSongs,omitempty" json:"topSongs,omitempty"`
+	Genres                *Genres                 `xml:"genres,omitempty" json:"genres,omitempty"`
+	User                  *User                   `xml:"user,omitempty" json:"user,omitempty"`
+	Playlists             *Playlists              `xml:"playlists,omitempty" json:"playlists,omitempty"`
+	Starred               *Starred                `xml:"starred,omitempty" json:"starred,omitempty"`
+	Starred2              *Starred2               `xml:"starred2,omitempty" json:"starred2,omitempty"`
+	InternetRadioStations *EmptyContainer         `xml:"internetRadioStations,omitempty" json:"internetRadioStations,omitempty"`
+	Bookmarks             *EmptyContainer         `xml:"bookmarks,omitempty" json:"bookmarks,omitempty"`
+	NowPlaying            *EmptyContainer         `xml:"nowPlaying,omitempty" json:"nowPlaying,omitempty"`
+	ArtistInfo2           *EmptyContainer         `xml:"artistInfo2,omitempty" json:"artistInfo2,omitempty"`
+	AlbumInfo             *EmptyContainer         `xml:"albumInfo,omitempty" json:"albumInfo,omitempty"`
+	SearchResult3         *SearchResult3          `xml:"searchResult3,omitempty" json:"searchResult3,omitempty"`
+	ScanStatus            *ScanStatus             `xml:"scanStatus,omitempty" json:"scanStatus,omitempty"`
 }
 
 type APIError struct {
@@ -99,6 +115,7 @@ type AlbumID3 struct {
 	Duration  int    `xml:"duration,attr" json:"duration"`
 	Year      int    `xml:"year,attr,omitempty" json:"year,omitempty"`
 	Genre     string `xml:"genre,attr,omitempty" json:"genre,omitempty"`
+	Created   string `xml:"created,attr,omitempty" json:"created,omitempty"`
 }
 
 type AlbumWithSongsID3 struct {
@@ -111,6 +128,7 @@ type AlbumWithSongsID3 struct {
 	Duration  int     `xml:"duration,attr" json:"duration"`
 	Year      int     `xml:"year,attr,omitempty" json:"year,omitempty"`
 	Genre     string  `xml:"genre,attr,omitempty" json:"genre,omitempty"`
+	Created   string  `xml:"created,attr,omitempty" json:"created,omitempty"`
 	Song      []Child `xml:"song,omitempty" json:"song,omitempty"`
 }
 
@@ -142,6 +160,7 @@ type Child struct {
 	ArtistID              string `xml:"artistId,attr,omitempty" json:"artistId,omitempty"`
 	Type                  string `xml:"type,attr,omitempty" json:"type,omitempty"`
 	IsVideo               bool   `xml:"isVideo,attr" json:"isVideo"`
+	Created               string `xml:"created,attr,omitempty" json:"created,omitempty"`
 	SamplingRate          int    `xml:"samplingRate,attr,omitempty" json:"samplingRate,omitempty"`
 	ChannelCount          int    `xml:"channelCount,attr,omitempty" json:"channelCount,omitempty"`
 }
@@ -176,3 +195,65 @@ func errResponse(code int, msg string) *Response {
 	r.Error = &APIError{Code: code, Message: msg}
 	return r
 }
+
+type AlbumList struct {
+	Album []Child `xml:"album,omitempty" json:"album,omitempty"`
+}
+
+type Directory struct {
+	ID     string  `xml:"id,attr" json:"id"`
+	Parent string  `xml:"parent,attr,omitempty" json:"parent,omitempty"`
+	Name   string  `xml:"name,attr" json:"name"`
+	Child  []Child `xml:"child,omitempty" json:"child,omitempty"`
+}
+
+type SongsList struct {
+	Song []Child `xml:"song,omitempty" json:"song,omitempty"`
+}
+
+type Genres struct {
+	Genre []Genre `xml:"genre,omitempty" json:"genre,omitempty"`
+}
+
+type Genre struct {
+	Value      string `xml:",chardata" json:"value"`
+	SongCount  int    `xml:"songCount,attr" json:"songCount"`
+	AlbumCount int    `xml:"albumCount,attr" json:"albumCount"`
+}
+
+type User struct {
+	Username            string `xml:"username,attr" json:"username"`
+	Email               string `xml:"email,attr,omitempty" json:"email,omitempty"`
+	ScrobblingEnabled   bool   `xml:"scrobblingEnabled,attr" json:"scrobblingEnabled"`
+	AdminRole           bool   `xml:"adminRole,attr" json:"adminRole"`
+	SettingsRole        bool   `xml:"settingsRole,attr" json:"settingsRole"`
+	DownloadRole        bool   `xml:"downloadRole,attr" json:"downloadRole"`
+	UploadRole          bool   `xml:"uploadRole,attr" json:"uploadRole"`
+	PlaylistRole        bool   `xml:"playlistRole,attr" json:"playlistRole"`
+	CoverArtRole        bool   `xml:"coverArtRole,attr" json:"coverArtRole"`
+	CommentRole         bool   `xml:"commentRole,attr" json:"commentRole"`
+	PodcastRole         bool   `xml:"podcastRole,attr" json:"podcastRole"`
+	StreamRole          bool   `xml:"streamRole,attr" json:"streamRole"`
+	JukeboxRole         bool   `xml:"jukeboxRole,attr" json:"jukeboxRole"`
+	ShareRole           bool   `xml:"shareRole,attr" json:"shareRole"`
+	VideoConversionRole bool   `xml:"videoConversionRole,attr" json:"videoConversionRole"`
+	Folder              []int  `xml:"folder,omitempty" json:"folder,omitempty"`
+}
+
+type Playlists struct {
+	Playlist []struct{} `xml:"playlist,omitempty" json:"playlist,omitempty"`
+}
+
+type Starred struct {
+	Artist []ArtistID3 `xml:"artist,omitempty" json:"artist,omitempty"`
+	Album  []Child     `xml:"album,omitempty" json:"album,omitempty"`
+	Song   []Child     `xml:"song,omitempty" json:"song,omitempty"`
+}
+
+type Starred2 struct {
+	Artist []ArtistID3 `xml:"artist,omitempty" json:"artist,omitempty"`
+	Album  []AlbumID3  `xml:"album,omitempty" json:"album,omitempty"`
+	Song   []Child     `xml:"song,omitempty" json:"song,omitempty"`
+}
+
+type EmptyContainer struct{}
