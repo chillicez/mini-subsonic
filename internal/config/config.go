@@ -1,0 +1,355 @@
+package config
+
+import (
+	"bufio"
+	"log/slog"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	TranscodeNone     = "none"
+	TranscodeLossless = "lossless"
+	TranscodeAll      = "all"
+)
+
+type Config struct {
+	Listen             string
+	Username           string
+	Password           string
+	MediaRoot          string
+	ReadOnly           bool
+	ScanInterval       string
+	EmbeddedCueFormats string
+	ReadExternalCue    bool
+	DBPath             string
+	CoverCacheDir      string
+	TranscodeCacheDir  string
+	LogDir             string
+	LogLevel           string
+	TranscodeMode      string
+	TranscodeFormat    string
+	TranscodeBitRate   int
+	TranscodeWhitelist string
+}
+
+func Default() Config {
+	home, _ := os.UserHomeDir()
+	base := filepath.Join(home, "mini-subsonic")
+	return Config{
+		Listen:             "0.0.0.0:34533",
+		Username:           "admin",
+		Password:           "",
+		MediaRoot:          "/music",
+		ReadOnly:           true,
+		ScanInterval:       "6h",
+		EmbeddedCueFormats: "tak,flac,wv",
+		ReadExternalCue:    false,
+		DBPath:             filepath.Join(base, "data", "library.db"),
+		CoverCacheDir:      filepath.Join(base, "cache", "covers"),
+		TranscodeCacheDir:  filepath.Join(base, "cache", "transcode"),
+		LogDir:             filepath.Join(base, "logs"),
+		LogLevel:           "info",
+		TranscodeMode:      TranscodeLossless,
+		TranscodeFormat:    "opus",
+		TranscodeBitRate:   128,
+	}
+}
+
+// Load reads a simple section-based TOML config file if it exists, overlaying Default(),
+// then applies MINI_SUBSONIC_* environment variable overrides.
+func Load(path string) (Config, error) {
+	cfg := Default()
+	if path != "" {
+		f, err := os.Open(path)
+		if err != nil {
+			if !os.IsNotExist(err) {
+				return cfg, err
+			}
+		} else {
+			defer f.Close()
+			section := ""
+			sc := bufio.NewScanner(f)
+			for sc.Scan() {
+				line := strings.TrimSpace(sc.Text())
+				if line == "" || strings.HasPrefix(line, "#") {
+					continue
+				}
+				if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+					section = strings.TrimSpace(line[1 : len(line)-1])
+					continue
+				}
+				k, v, ok := strings.Cut(line, "=")
+				if !ok {
+					continue
+				}
+				key := strings.TrimSpace(k)
+				val := strings.TrimSpace(v)
+				if idx := strings.Index(val, " #"); idx >= 0 {
+					val = strings.TrimSpace(val[:idx])
+				}
+				val = strings.Trim(val, `"'`)
+
+				switch section + "." + key {
+				case "server.listen":
+					if val != "" {
+						cfg.Listen = val
+					}
+				case "auth.username":
+					if val != "" {
+						cfg.Username = val
+					}
+				case "auth.password":
+					cfg.Password = val
+				case "media.root":
+					if val != "" {
+						cfg.MediaRoot = val
+					}
+				case "media.read_only":
+					cfg.ReadOnly = strings.EqualFold(val, "true")
+				case "media.scan_interval":
+					if val != "" {
+						cfg.ScanInterval = val
+					}
+				case "media.embedded_cue_formats":
+					cfg.EmbeddedCueFormats = val
+				case "media.read_external_cue":
+					cfg.ReadExternalCue = parseBool(val)
+				case "storage.db_path":
+					if val != "" {
+						cfg.DBPath = val
+					}
+				case "storage.cover_cache_dir":
+					if val != "" {
+						cfg.CoverCacheDir = val
+					}
+				case "storage.transcode_cache_dir":
+					if val != "" {
+						cfg.TranscodeCacheDir = val
+					}
+				case "storage.log_dir":
+					if val != "" {
+						cfg.LogDir = val
+					}
+				case "storage.log_level":
+					if val != "" {
+						cfg.LogLevel = val
+					}
+				case "transcode.mode":
+					if val != "" {
+						cfg.TranscodeMode = val
+					}
+				case "transcode.format":
+					if val != "" {
+						cfg.TranscodeFormat = val
+					}
+				case "transcode.bitrate":
+					if n, err := strconv.Atoi(val); err == nil && n > 0 {
+						cfg.TranscodeBitRate = n
+					}
+				case "transcode.whitelist":
+					cfg.TranscodeWhitelist = val
+				}
+			}
+			if err := sc.Err(); err != nil {
+				return cfg, err
+			}
+		}
+	}
+
+	applyEnv(&cfg)
+	NormalizeTranscode(&cfg)
+	return cfg, nil
+}
+
+func applyEnv(cfg *Config) {
+	if v := strings.TrimSpace(os.Getenv("MINI_SUBSONIC_LISTEN")); v != "" {
+		cfg.Listen = v
+	}
+	if v := strings.TrimSpace(os.Getenv("MINI_SUBSONIC_USERNAME")); v != "" {
+		cfg.Username = v
+	}
+	if v, ok := os.LookupEnv("MINI_SUBSONIC_PASSWORD"); ok {
+		cfg.Password = v
+	}
+	if v := strings.TrimSpace(os.Getenv("MINI_SUBSONIC_MEDIA_ROOT")); v != "" {
+		cfg.MediaRoot = v
+	}
+	if v, ok := os.LookupEnv("MINI_SUBSONIC_SCAN_INTERVAL"); ok {
+		if s := strings.TrimSpace(v); s != "" {
+			cfg.ScanInterval = s
+		}
+	}
+	if v, ok := os.LookupEnv("MINI_SUBSONIC_EMBEDDED_CUE_FORMATS"); ok {
+		cfg.EmbeddedCueFormats = strings.TrimSpace(v)
+	}
+	if v, ok := os.LookupEnv("MINI_SUBSONIC_READ_EXTERNAL_CUE"); ok {
+		cfg.ReadExternalCue = parseBool(v)
+	}
+	if v := strings.TrimSpace(os.Getenv("MINI_SUBSONIC_DB_PATH")); v != "" {
+		cfg.DBPath = v
+	}
+	if v := strings.TrimSpace(os.Getenv("MINI_SUBSONIC_COVER_CACHE_DIR")); v != "" {
+		cfg.CoverCacheDir = v
+	}
+	if v := strings.TrimSpace(os.Getenv("MINI_SUBSONIC_TRANSCODE_CACHE_DIR")); v != "" {
+		cfg.TranscodeCacheDir = v
+	}
+	if v := strings.TrimSpace(os.Getenv("MINI_SUBSONIC_LOG_DIR")); v != "" {
+		cfg.LogDir = v
+	}
+	if v := strings.TrimSpace(os.Getenv("MINI_SUBSONIC_LOG_LEVEL")); v != "" {
+		cfg.LogLevel = v
+	}
+	if v := strings.TrimSpace(os.Getenv("MINI_SUBSONIC_TRANSCODE_MODE")); v != "" {
+		cfg.TranscodeMode = v
+	}
+	if v := strings.TrimSpace(os.Getenv("MINI_SUBSONIC_TRANSCODE_FORMAT")); v != "" {
+		cfg.TranscodeFormat = v
+	}
+	if v := strings.TrimSpace(os.Getenv("MINI_SUBSONIC_TRANSCODE_BITRATE")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			cfg.TranscodeBitRate = n
+		}
+	}
+	if v, ok := os.LookupEnv("MINI_SUBSONIC_TRANSCODE_WHITELIST"); ok {
+		cfg.TranscodeWhitelist = strings.TrimSpace(v)
+	}
+}
+
+func NormalizeTranscode(cfg *Config) {
+	switch strings.ToLower(strings.TrimSpace(cfg.TranscodeMode)) {
+	case TranscodeNone, "off", "false":
+		cfg.TranscodeMode = TranscodeNone
+	case TranscodeAll:
+		cfg.TranscodeMode = TranscodeAll
+	default:
+		cfg.TranscodeMode = TranscodeLossless
+	}
+
+	switch strings.ToLower(strings.TrimSpace(cfg.TranscodeFormat)) {
+	case "opus":
+		cfg.TranscodeFormat = "opus"
+	case "mp3":
+		cfg.TranscodeFormat = "mp3"
+	default:
+		// Fallback to mp3 for unknown formats
+		cfg.TranscodeFormat = "mp3"
+	}
+
+	if cfg.TranscodeBitRate <= 0 {
+		cfg.TranscodeBitRate = 128
+	}
+}
+
+// ParseScanInterval parses ScanInterval into a time.Duration.
+// Returns (0, true) when explicitly disabled ("0", "0s", "off", "false").
+// Returns (6h, false) if invalid.
+func (c Config) ParseScanInterval() (time.Duration, bool) {
+	s := strings.ToLower(strings.TrimSpace(c.ScanInterval))
+	switch s {
+	case "0", "0s", "0m", "0h", "off", "false", "disabled":
+		return 0, true
+	case "":
+		return 6 * time.Hour, true
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil || d < 0 {
+		return 6 * time.Hour, false
+	}
+	return d, true
+}
+
+// IPWhitelist matches client IPs against comma-separated IP addresses and CIDR ranges.
+type IPWhitelist struct {
+	prefixes []netip.Prefix
+}
+
+func ParseIPWhitelist(raw string) *IPWhitelist {
+	wl := &IPWhitelist{}
+	for _, part := range strings.Split(raw, ",") {
+		item := strings.TrimSpace(part)
+		if item == "" {
+			continue
+		}
+		if strings.Contains(item, "/") {
+			p, err := netip.ParsePrefix(item)
+			if err != nil {
+				slog.Warn("invalid transcode whitelist CIDR ignored", "entry", item, "err", err)
+				continue
+			}
+			// Normalize host bits (e.g. 172.20.0.0/12 -> 172.16.0.0/12) and unmap IPv4-in-IPv6.
+			p = p.Masked()
+			if p.Addr().Is4In6() {
+				bits := p.Bits() - 96
+				if bits < 0 {
+					bits = 0
+				}
+				p = netip.PrefixFrom(p.Addr().Unmap(), bits).Masked()
+			}
+			wl.prefixes = append(wl.prefixes, p)
+		} else {
+			addr, err := netip.ParseAddr(item)
+			if err != nil {
+				slog.Warn("invalid transcode whitelist IP ignored", "entry", item, "err", err)
+				continue
+			}
+			addr = addr.Unmap()
+			wl.prefixes = append(wl.prefixes, netip.PrefixFrom(addr, addr.BitLen()))
+		}
+	}
+	return wl
+}
+
+func (w *IPWhitelist) Empty() bool {
+	return w == nil || len(w.prefixes) == 0
+}
+
+func (w *IPWhitelist) ContainsIP(ipStr string) bool {
+	if w == nil || len(w.prefixes) == 0 {
+		return false
+	}
+	ipStr = strings.TrimSpace(ipStr)
+	if host, _, err := net.SplitHostPort(ipStr); err == nil {
+		ipStr = host
+	}
+	ipStr = strings.Trim(ipStr, "[]")
+	addr, err := netip.ParseAddr(ipStr)
+	if err != nil {
+		return false
+	}
+	addr = addr.Unmap()
+	for _, p := range w.prefixes {
+		if p.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+// ParseEmbeddedCueFormats returns a lowercase set of audio suffixes (without leading dot)
+// for which embedded CUESHEET parsing is enabled. Empty string disables embedded CUE checks.
+func ParseEmbeddedCueFormats(raw string) map[string]bool {
+	out := make(map[string]bool)
+	for _, part := range strings.Split(raw, ",") {
+		f := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(part), ".")))
+		if f != "" {
+			out[f] = true
+		}
+	}
+	return out
+}
+
+func parseBool(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}

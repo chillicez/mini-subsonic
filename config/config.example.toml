@@ -1,0 +1,39 @@
+[server]
+listen = "0.0.0.0:34533"
+
+[auth]
+# LAN/VPN personal mode: leave password empty to allow any client handshake with a username,
+# or set a password to enforce standard Subsonic token (t+s) / password (p) verification.
+username = "admin"
+password = ""
+
+[media]
+# Read-only mount path to Windows media library
+root = "/music"
+read_only = true
+# Periodic auto-scan interval (e.g. "6h", "30m", "0" to disable)
+scan_interval = "6h"
+# Comma-separated lossless formats to check for embedded CUESHEET (empty "" disables embedded CUE).
+# FFmpeg-compatible embedded CUE formats: tak (TAK 2.x), flac, wv (WavPack), ape (Monkey's Audio), tta
+embedded_cue_formats = "tak,flac,wv"
+# Fallback to external .cue ONLY for untagged lossless files without embedded CUE (default false).
+# Lookup order: <stem>.cue -> <filename>.cue, verifying FILE target matches the audio filename.
+read_external_cue = false
+
+[storage]
+# Keep SQLite and caches on WSL native ext4 filesystem for performance & WAL safety
+db_path = "/var/lib/mini-subsonic/data/library.db"
+cover_cache_dir = "/var/lib/mini-subsonic/cache/covers"
+transcode_cache_dir = "/var/lib/mini-subsonic/cache/transcode"
+log_dir = "/var/lib/mini-subsonic/logs"
+log_level = "info"
+
+[transcode]
+# mode: "lossless" (only lossless formats), "all" (all tracks), "none" (direct stream)
+mode = "lossless"
+# format: preferred target format ("opus" or "mp3", invalid values fall back to "mp3")
+format = "opus"
+# bitrate: default target bitrate in kbps (e.g. 128 or 160)
+bitrate = 128
+# whitelist: comma-separated IPs or CIDRs treated as local network (direct play without lossy transcoding)
+whitelist = "127.0.0.1, 192.168.1.0/24"

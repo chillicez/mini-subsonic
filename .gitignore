@@ -1,0 +1,22 @@
+# Runtime data & caches (WSL local)
+data/*.db
+data/*.db-wal
+data/*.db-shm
+cache/covers/*
+!cache/covers/.gitkeep
+cache/transcode/*
+!cache/transcode/.gitkeep
+
+# Local config & secrets
+config/config.toml
+.env
+
+# Toolchains & build artifacts
+.venv/
+__pycache__/
+*.pyc
+bin/
+dist/
+
+# Logs
+logs/*.log

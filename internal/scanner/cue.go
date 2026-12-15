@@ -1,0 +1,311 @@
+package scanner
+
+import (
+	"encoding/binary"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"unicode/utf16"
+	"unicode/utf8"
+)
+
+type CueTrack struct {
+	TrackNo     int
+	Title       string
+	Performer   string
+	StartSec    float64
+	EndSec      float64
+	DurationSec float64
+	hasIndex01  bool
+}
+
+type CueSheet struct {
+	Title     string
+	Performer string
+	Year      int
+	Genre     string
+	Tracks    []CueTrack
+}
+
+// ParseEmbeddedCue parses an embedded CUE sheet string:
+// - Normalizes CRLF/CR line endings to LF
+// - Ignores FILE "..." directives (binds directly to container audio file)
+// - Uses INDEX 01 (MM:SS:FF at 75 frames/sec) as start_sec and ignores INDEX 00 pregap
+// - Sets end_sec to next track's INDEX 01 (or totalDurationSec for the last track)
+func ParseEmbeddedCue(raw string, totalDurationSec float64) (*CueSheet, error) {
+	raw = strings.TrimPrefix(raw, "\ufeff")
+	raw = strings.ReplaceAll(raw, "\r\n", "\n")
+	raw = strings.ReplaceAll(raw, "\r", "\n")
+
+	sheet := &CueSheet{}
+	var cur *CueTrack
+
+	lines := strings.Split(raw, "\n")
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+
+		upper := strings.ToUpper(line)
+		switch {
+		case strings.HasPrefix(upper, "FILE "):
+			// Embedded CUE: always ignore FILE directive and use the container audio file itself.
+			continue
+
+		case strings.HasPrefix(upper, "REM "):
+			rest := strings.TrimSpace(line[4:])
+			upperRest := strings.ToUpper(rest)
+			if strings.HasPrefix(upperRest, "DATE ") {
+				if y := parseYear(strings.TrimSpace(rest[5:])); y > 0 && sheet.Year == 0 {
+					sheet.Year = y
+				}
+			} else if strings.HasPrefix(upperRest, "GENRE ") {
+				g := unquoteCueValue(strings.TrimSpace(rest[6:]))
+				if g != "" && sheet.Genre == "" {
+					sheet.Genre = g
+				}
+			}
+
+		case strings.HasPrefix(upper, "TRACK "):
+			fields := strings.Fields(line)
+			if len(fields) >= 2 {
+				num, err := strconv.Atoi(fields[1])
+				if err != nil {
+					continue
+				}
+				if cur != nil && cur.hasIndex01 {
+					sheet.Tracks = append(sheet.Tracks, *cur)
+				}
+				cur = &CueTrack{TrackNo: num}
+			}
+
+		case strings.HasPrefix(upper, "TITLE "):
+			val := unquoteCueValue(strings.TrimSpace(line[6:]))
+			if cur == nil {
+				sheet.Title = val
+			} else {
+				cur.Title = val
+			}
+
+		case strings.HasPrefix(upper, "PERFORMER "):
+			val := unquoteCueValue(strings.TrimSpace(line[10:]))
+			if cur == nil {
+				sheet.Performer = val
+			} else {
+				cur.Performer = val
+			}
+
+		case strings.HasPrefix(upper, "INDEX "):
+			if cur == nil {
+				continue
+			}
+			fields := strings.Fields(line)
+			if len(fields) < 3 {
+				continue
+			}
+			// Only use INDEX 01; skip INDEX 00 (pregap) to avoid track bleed.
+			if fields[1] != "01" {
+				continue
+			}
+			sec, err := parseCueTimestamp(fields[2])
+			if err != nil {
+				return nil, fmt.Errorf("track %02d invalid INDEX 01 %q: %w", cur.TrackNo, fields[2], err)
+			}
+			cur.StartSec = sec
+			cur.hasIndex01 = true
+		}
+	}
+
+	if cur != nil && cur.hasIndex01 {
+		sheet.Tracks = append(sheet.Tracks, *cur)
+	}
+	if len(sheet.Tracks) == 0 {
+		return nil, fmt.Errorf("no valid TRACK with INDEX 01 found in cuesheet")
+	}
+
+	for i := range sheet.Tracks {
+		if sheet.Tracks[i].Performer == "" {
+			sheet.Tracks[i].Performer = sheet.Performer
+		}
+		if sheet.Tracks[i].Title == "" {
+			sheet.Tracks[i].Title = fmt.Sprintf("Track %02d", sheet.Tracks[i].TrackNo)
+		}
+		if i+1 < len(sheet.Tracks) {
+			sheet.Tracks[i].EndSec = sheet.Tracks[i+1].StartSec
+		} else {
+			sheet.Tracks[i].EndSec = totalDurationSec
+		}
+		dur := sheet.Tracks[i].EndSec - sheet.Tracks[i].StartSec
+		if dur < 0 {
+			dur = 0
+		}
+		sheet.Tracks[i].DurationSec = dur
+	}
+
+	return sheet, nil
+}
+
+func unquoteCueValue(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
+		return s[1 : len(s)-1]
+	}
+	return s
+}
+
+// parseCueTimestamp converts MM:SS:FF (75 frames per second) to seconds.
+func parseCueTimestamp(ts string) (float64, error) {
+	parts := strings.Split(ts, ":")
+	if len(parts) != 3 {
+		return 0, fmt.Errorf("expected MM:SS:FF")
+	}
+	mm, err := strconv.Atoi(parts[0])
+	if err != nil {
+		return 0, err
+	}
+	ss, err := strconv.Atoi(parts[1])
+	if err != nil {
+		return 0, err
+	}
+	ff, err := strconv.Atoi(parts[2])
+	if err != nil {
+		return 0, err
+	}
+	return float64(mm*60+ss) + float64(ff)/75.0, nil
+}
+
+// decodeCueText decodes UTF-8 (with or without BOM) and UTF-16 LE/BE (with BOM) CUE files.
+func decodeCueText(data []byte) (string, bool) {
+	if len(data) >= 2 {
+		if data[0] == 0xff && data[1] == 0xfe {
+			return decodeUTF16(data[2:], binary.LittleEndian), true
+		}
+		if data[0] == 0xfe && data[1] == 0xff {
+			return decodeUTF16(data[2:], binary.BigEndian), true
+		}
+	}
+	if len(data) >= 3 && data[0] == 0xef && data[1] == 0xbb && data[2] == 0xbf {
+		data = data[3:]
+	}
+	return string(data), utf8.Valid(data)
+}
+
+func decodeUTF16(b []byte, order binary.ByteOrder) string {
+	n := len(b) / 2
+	u16 := make([]uint16, n)
+	for i := 0; i < n; i++ {
+		u16[i] = order.Uint16(b[2*i : 2*i+2])
+	}
+	return string(utf16.Decode(u16))
+}
+
+func extractCueFileTarget(line string) string {
+	rest := strings.TrimSpace(line[5:]) // strip "FILE "
+	if rest == "" {
+		return ""
+	}
+	if rest[0] == '"' {
+		if end := strings.IndexByte(rest[1:], '"'); end >= 0 {
+			return rest[1 : 1+end]
+		}
+	}
+	fields := strings.Fields(rest)
+	if len(fields) > 0 {
+		return fields[0]
+	}
+	return ""
+}
+
+func cueBaseFilename(p string) string {
+	p = strings.ReplaceAll(p, "\\", "/")
+	if idx := strings.LastIndexByte(p, '/'); idx >= 0 {
+		return p[idx+1:]
+	}
+	return p
+}
+
+// ParseExternalCueForFile reads cuePath and checks whether it is a single-FILE CUE whose FILE
+// directive matches targetAudioFilename (case-insensitive). Returns (sheet, matched, err).
+func ParseExternalCueForFile(cuePath, targetAudioFilename string, totalDurationSec float64) (*CueSheet, bool, error) {
+	data, err := os.ReadFile(cuePath)
+	if err != nil {
+		return nil, false, err
+	}
+	raw, validUTF8 := decodeCueText(data)
+	if !validUTF8 {
+		slog.Warn("external CUE is not valid UTF-8", "cue_path", cuePath)
+	}
+
+	norm := strings.ReplaceAll(strings.ReplaceAll(raw, "\r\n", "\n"), "\r", "\n")
+	var fileTargets []string
+	for _, line := range strings.Split(norm, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if len(trimmed) >= 5 && strings.EqualFold(trimmed[:5], "FILE ") {
+			if target := extractCueFileTarget(trimmed); target != "" {
+				fileTargets = append(fileTargets, cueBaseFilename(target))
+			}
+		}
+	}
+
+	// Must reference exactly this single audio file (multi-file CUEs or mismatched targets do not match).
+	if len(fileTargets) != 1 || !strings.EqualFold(fileTargets[0], targetAudioFilename) {
+		return nil, false, nil
+	}
+
+	sheet, err := ParseEmbeddedCue(raw, totalDurationSec)
+	if err != nil {
+		return nil, true, err
+	}
+	return sheet, true, nil
+}
+
+// findMatchingExternalCue looks for an external CUE matching an untagged lossless audio file
+// in strict priority order:
+//  1. <stem>.cue (e.g. image.cue for image.tak)
+//  2. <filename>.cue (e.g. image.tak.cue for image.tak)
+//
+// Case-insensitive filename lookup in the same directory; verifies FILE target matches <filename>.
+func findMatchingExternalCue(audioPath string, totalDurationSec float64) (string, *CueSheet, bool) {
+	dir := filepath.Dir(audioPath)
+	base := filepath.Base(audioPath)
+	stem := strings.TrimSuffix(base, filepath.Ext(base))
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", nil, false
+	}
+	byLower := make(map[string]string, len(entries))
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if strings.EqualFold(filepath.Ext(name), ".cue") {
+			byLower[strings.ToLower(name)] = filepath.Join(dir, name)
+		}
+	}
+
+	candidates := []string{
+		strings.ToLower(stem + ".cue"),
+		strings.ToLower(base + ".cue"),
+	}
+	for _, cand := range candidates {
+		cueFile, exists := byLower[cand]
+		if !exists {
+			continue
+		}
+		sheet, matched, err := ParseExternalCueForFile(cueFile, base, totalDurationSec)
+		if err != nil {
+			slog.Error("external CUE parse error", "audio_path", audioPath, "cue_path", cueFile, "err", err)
+			continue
+		}
+		if matched && sheet != nil {
+			return cueFile, sheet, true
+		}
+	}
+	return "", nil, false
+}

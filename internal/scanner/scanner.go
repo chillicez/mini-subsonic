@@ -1,0 +1,717 @@
+package scanner
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+
+	"mini-subsonic/internal/db"
+)
+
+// Bump scanSchemaVersion when track-building logic changes so existing libraries are re-probed once.
+const (
+	scanSchemaVersion   = "3"
+	metaScanFingerprint = "scan_fingerprint"
+	maxProbeWorkers     = 4
+)
+
+// Only these audio extensions are scanned; external .cue, .log, .m3u, .txt, .mht, etc. are strictly ignored.
+var supportedAudioExts = map[string]bool{
+	".mp3":  true,
+	".m4a":  true,
+	".aac":  true,
+	".opus": true,
+	".flac": true,
+	".tak":  true,
+	".wv":   true,
+	".ape":  true,
+	".tta":  true,
+}
+
+// Explicitly log exclusion for these external playlist / cue / metadata files.
+var loggedExcludedExts = map[string]bool{
+	".cue":  true,
+	".m3u":  true,
+	".m3u8": true,
+	".log":  true,
+	".txt":  true,
+	".mht":  true,
+}
+
+type ScanOptions struct {
+	EmbeddedCueFormats map[string]bool
+	ReadExternalCue    bool
+}
+
+type ScanSummary struct {
+	Mode          string // "full" when library.db is empty, "incremental" otherwise
+	ReprobeAll    bool   // incremental scan forced to re-probe everything (scan settings changed)
+	ScannedFiles  int    // files actually probed via ffprobe
+	SkippedFiles  int    // unchanged files skipped during incremental scan
+	FailedFiles   int    // files that could not be stat'ed or probed (existing rows retained)
+	UpsertedSongs int
+	DeletedSongs  int64
+	TotalAlbums   int
+	TotalSongs    int
+}
+
+type pendingSong struct {
+	rec            db.SongRecord
+	hasAttachedPic bool
+}
+
+type fileStat struct {
+	path  string
+	mtime int64
+	size  int64
+}
+
+type dirJob struct {
+	dir   string
+	files []fileStat
+}
+
+type dirResult struct {
+	dir         string
+	albumOrder  []string
+	albumGroups map[string][]pendingSong
+	scanned     int
+	failed      []string
+}
+
+// detectTakCodecType reads the TAK STREAMINFO header.
+// Returns codec type (0 = TAK 1.x legacy, 2/4 = TAK 2.x) and ok=true if valid tBaK header.
+func detectTakCodecType(path string) (int, bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		return -1, false
+	}
+	defer f.Close()
+
+	var hdr [16]byte
+	n, err := f.Read(hdr[:])
+	if err != nil || n < 9 {
+		return -1, false
+	}
+	if string(hdr[:4]) != "tBaK" || hdr[4]&0x7f != 1 {
+		return -1, false
+	}
+	return int(hdr[8] & 0x3f), true
+}
+
+func probeWorkers() int {
+	n := runtime.NumCPU()
+	if n > maxProbeWorkers {
+		n = maxProbeWorkers
+	}
+	if n < 1 {
+		n = 1
+	}
+	return n
+}
+
+func scanFingerprint(opts ScanOptions) string {
+	formats := make([]string, 0, len(opts.EmbeddedCueFormats))
+	for f := range opts.EmbeddedCueFormats {
+		formats = append(formats, f)
+	}
+	sort.Strings(formats)
+	return "v" + scanSchemaVersion + "|cue=" + strings.Join(formats, ",") + "|extcue=" + strconv.FormatBool(opts.ReadExternalCue)
+}
+
+// FullScan scans the media library into SQLite.
+//   - Empty library.db: full scan (every file is probed).
+//   - Non-empty library.db: incremental scan. A directory is re-probed as a whole when any
+//     file in it was added, modified (mtime/size) or removed, or its cover.* / folder.* changed,
+//     so album-level fields (album artist, cover) stay consistent. Unchanged directories are skipped.
+//   - If scan settings (e.g. embedded CUE formats) changed since the last scan, everything is re-probed.
+//
+// ffprobe runs in a bounded worker pool outside SQLite transactions; each changed directory
+// commits in its own short transaction. Per-file failures are logged and skipped without
+// aborting the scan or deleting the file's existing rows.
+func FullScan(store *db.Store, mediaRoot string, opts ScanOptions) (*ScanSummary, error) {
+	info, err := os.Stat(mediaRoot)
+	if err != nil {
+		slog.Error("scan media root inaccessible", "media_root", mediaRoot, "err", err)
+		return nil, fmt.Errorf("stat media root %q: %w", mediaRoot, err)
+	}
+	if !info.IsDir() {
+		slog.Error("scan media root is not a directory", "media_root", mediaRoot)
+		return nil, fmt.Errorf("media root %q is not a directory", mediaRoot)
+	}
+
+	existing, err := store.LoadExistingFiles()
+	if err != nil {
+		return nil, fmt.Errorf("load existing files: %w", err)
+	}
+	storedCovers, err := store.LoadExternalCovers()
+	if err != nil {
+		return nil, fmt.Errorf("load album covers: %w", err)
+	}
+	fingerprint := scanFingerprint(opts)
+	storedFingerprint, err := store.GetMeta(metaScanFingerprint)
+	if err != nil {
+		return nil, fmt.Errorf("load scan fingerprint: %w", err)
+	}
+
+	summary := &ScanSummary{Mode: "full"}
+	reprobeAll := true
+	if len(existing) > 0 {
+		summary.Mode = "incremental"
+		reprobeAll = storedFingerprint != fingerprint
+		summary.ReprobeAll = reprobeAll
+	}
+
+	slog.Info("scan started",
+		"mode", summary.Mode,
+		"reprobe_all", summary.ReprobeAll,
+		"media_root", mediaRoot,
+		"existing_files", len(existing),
+		"workers", probeWorkers(),
+	)
+	if summary.ReprobeAll {
+		slog.Info("scan settings changed since last scan, re-probing all files",
+			"previous", storedFingerprint, "current", fingerprint)
+	}
+
+	// 1. Walk the library. Unreadable subdirectories are skipped (not fatal) and their
+	//    existing rows are retained so a transient permission/IO error cannot wipe them.
+	dirFiles := make(map[string][]string)
+	var walkErrDirs []string
+	walkErrFiles := make(map[string]bool)
+	totalAudio := 0
+	err = filepath.WalkDir(mediaRoot, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			if path == mediaRoot {
+				return walkErr
+			}
+			slog.Error("scan walk error (skipped, existing entries retained)", "path", path, "err", walkErr)
+			if d != nil && d.IsDir() {
+				walkErrDirs = append(walkErrDirs, path+string(os.PathSeparator))
+				return fs.SkipDir
+			}
+			walkErrFiles[path] = true
+			return nil
+		}
+		if d.IsDir() {
+			return nil
+		}
+		ext := strings.ToLower(filepath.Ext(d.Name()))
+		if !supportedAudioExts[ext] {
+			if loggedExcludedExts[ext] {
+				slog.Info("scan excluded external file", "path", path, "ext", ext)
+			}
+			return nil
+		}
+		dir := filepath.Dir(path)
+		dirFiles[dir] = append(dirFiles[dir], path)
+		totalAudio++
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("walk media root: %w", err)
+	}
+
+	// Safety guard: an empty media root (e.g. NAS share not mounted) must not prune a populated library.
+	if totalAudio == 0 && len(existing) > 0 {
+		slog.Error("scan found no audio files but library is not empty; aborting to avoid wiping the library (is the media share mounted?)",
+			"media_root", mediaRoot, "existing_files", len(existing))
+		return nil, fmt.Errorf("no audio files found under %q while %d files are indexed; refusing to prune", mediaRoot, len(existing))
+	}
+
+	seen := make(map[int64]struct{})
+	keep := func(path string) {
+		if e, ok := existing[path]; ok {
+			for _, id := range e.SongIDs {
+				seen[id] = struct{}{}
+			}
+		}
+	}
+
+	existingByDir := make(map[string][]string)
+	for p := range existing {
+		d := filepath.Dir(p)
+		existingByDir[d] = append(existingByDir[d], p)
+	}
+
+	dirs := make([]string, 0, len(dirFiles))
+	for d := range dirFiles {
+		dirs = append(dirs, d)
+	}
+	sort.Strings(dirs)
+
+	// 2. Classify directories: unchanged ones keep their rows, changed ones become probe jobs.
+	var jobs []dirJob
+	for _, dir := range dirs {
+		paths := dirFiles[dir]
+		sort.Strings(paths)
+
+		present := make(map[string]bool, len(paths))
+		stats := make([]fileStat, 0, len(paths))
+		dirty := reprobeAll
+		for _, p := range paths {
+			present[p] = true
+			st, err := os.Stat(p)
+			if err != nil {
+				slog.Error("scan stat audio file failed (skipped, existing entries retained)", "path", p, "err", err)
+				summary.FailedFiles++
+				keep(p)
+				continue
+			}
+			fst := fileStat{path: p, mtime: st.ModTime().Unix(), size: st.Size()}
+			stats = append(stats, fst)
+			if prev, ok := existing[p]; !ok || prev.FileMtime != fst.mtime || prev.SizeBytes != fst.size {
+				dirty = true
+			}
+		}
+		if !dirty {
+			for _, p := range existingByDir[dir] {
+				if !present[p] {
+					dirty = true
+					break
+				}
+			}
+		}
+		if !dirty {
+			if cover, _ := FindExternalCover(dir); cover != storedCovers[dir] {
+				dirty = true
+			}
+		}
+		if !dirty {
+			for _, f := range stats {
+				keep(f.path)
+			}
+			summary.SkippedFiles += len(stats)
+			continue
+		}
+		if len(stats) > 0 {
+			jobs = append(jobs, dirJob{dir: dir, files: stats})
+		}
+	}
+
+	// 3. Probe changed directories concurrently; write each directory's result serially.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	workers := probeWorkers()
+	jobCh := make(chan dirJob)
+	resCh := make(chan dirResult, workers)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for job := range jobCh {
+				res := probeDir(ctx, job, opts)
+				select {
+				case resCh <- res:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+	}
+	go func() {
+		defer close(jobCh)
+		for _, job := range jobs {
+			select {
+			case jobCh <- job:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	go func() {
+		wg.Wait()
+		close(resCh)
+	}()
+
+	var writeErr error
+	for res := range resCh {
+		if writeErr != nil {
+			continue // drain until workers exit
+		}
+		summary.ScannedFiles += res.scanned
+		summary.FailedFiles += len(res.failed)
+		for _, p := range res.failed {
+			keep(p)
+		}
+		n, err := writeDirResult(store, res, seen)
+		if err != nil {
+			writeErr = err
+			cancel()
+			continue
+		}
+		summary.UpsertedSongs += n
+	}
+	if writeErr != nil {
+		return nil, writeErr
+	}
+
+	// 4. Retain rows under paths the walk could not read, then prune and recompute.
+	for _, prefix := range walkErrDirs {
+		for p := range existing {
+			if strings.HasPrefix(p, prefix) {
+				keep(p)
+			}
+		}
+	}
+	for p := range walkErrFiles {
+		keep(p)
+	}
+
+	totalExistingSongs := 0
+	for _, e := range existing {
+		totalExistingSongs += len(e.SongIDs)
+	}
+	needsPrune := len(jobs) > 0 || len(seen) != totalExistingSongs || storedFingerprint != fingerprint
+	if needsPrune {
+		pruneTx, err := store.DB.Begin()
+		if err != nil {
+			return nil, fmt.Errorf("begin prune tx: %w", err)
+		}
+		defer pruneTx.Rollback()
+		deleted, err := db.PruneAndRecompute(pruneTx, seen)
+		if err != nil {
+			return nil, fmt.Errorf("prune and recompute: %w", err)
+		}
+		if err := db.SetMeta(pruneTx, metaScanFingerprint, fingerprint); err != nil {
+			return nil, fmt.Errorf("save scan fingerprint: %w", err)
+		}
+		if err := pruneTx.Commit(); err != nil {
+			return nil, fmt.Errorf("commit prune tx: %w", err)
+		}
+		summary.DeletedSongs = deleted
+	}
+
+	albums, err := store.ListAlbums()
+	if err != nil {
+		return nil, err
+	}
+	totalSongs, err := store.TotalSongCount()
+	if err != nil {
+		return nil, err
+	}
+	summary.TotalAlbums = len(albums)
+	summary.TotalSongs = totalSongs
+
+	slog.Info("scan completed",
+		"mode", summary.Mode,
+		"reprobe_all", summary.ReprobeAll,
+		"media_root", mediaRoot,
+		"scanned_files", summary.ScannedFiles,
+		"skipped_files", summary.SkippedFiles,
+		"failed_files", summary.FailedFiles,
+		"albums", summary.TotalAlbums,
+		"total_songs", summary.TotalSongs,
+		"pruned_songs", summary.DeletedSongs,
+	)
+	return summary, nil
+}
+
+func probeDir(ctx context.Context, job dirJob, opts ScanOptions) dirResult {
+	res := dirResult{dir: job.dir, albumGroups: make(map[string][]pendingSong)}
+	for _, f := range job.files {
+		if ctx.Err() != nil {
+			return res
+		}
+		if strings.EqualFold(filepath.Ext(f.path), ".tak") {
+			if codec, ok := detectTakCodecType(f.path); ok && codec == 0 {
+				slog.Warn("scan detected TAK 1.x legacy file (unsupported by FFmpeg decoder)", "path", f.path, "tak_codec_type", codec)
+			}
+		}
+
+		probe, err := ProbeFile(ctx, f.path)
+		if err != nil {
+			slog.Error("scan ffprobe failed (skipped, existing entries retained)", "path", f.path, "err", err)
+			res.failed = append(res.failed, f.path)
+			continue
+		}
+		res.scanned++
+
+		songs := buildPendingSongs(f.path, f.mtime, f.size, probe, opts)
+		if len(songs) == 0 {
+			continue
+		}
+		slog.Info("scan indexed audio file",
+			"path", f.path,
+			"suffix", probe.Suffix,
+			"album", songs[0].rec.Album,
+			"tracks", len(songs),
+			"is_cue", songs[0].rec.IsCueTrack,
+		)
+		for _, ps := range songs {
+			if _, exists := res.albumGroups[ps.rec.Album]; !exists {
+				res.albumOrder = append(res.albumOrder, ps.rec.Album)
+			}
+			res.albumGroups[ps.rec.Album] = append(res.albumGroups[ps.rec.Album], ps)
+		}
+	}
+	return res
+}
+
+func writeDirResult(store *db.Store, res dirResult, seen map[int64]struct{}) (int, error) {
+	if len(res.albumOrder) == 0 {
+		return 0, nil
+	}
+	extCoverPath, hasExtCover := FindExternalCover(res.dir)
+
+	tx, err := store.DB.Begin()
+	if err != nil {
+		return 0, fmt.Errorf("begin dir tx: %w", err)
+	}
+	defer tx.Rollback()
+
+	upserted := 0
+	for _, albName := range res.albumOrder {
+		group := res.albumGroups[albName]
+		if len(group) == 0 {
+			continue
+		}
+
+		coverType, coverPath := "none", ""
+		if hasExtCover {
+			coverType, coverPath = "external", extCoverPath
+		} else {
+			for _, ps := range group {
+				if ps.hasAttachedPic {
+					coverType, coverPath = "embedded", ps.rec.SourcePath
+					break
+				}
+			}
+		}
+
+		albArtist := pickAlbumArtist(group)
+		albArtistID, err := db.UpsertArtist(tx, albArtist)
+		if err != nil {
+			return 0, err
+		}
+		albumID, err := db.UpsertAlbum(tx, db.AlbumRecord{
+			ArtistID:        albArtistID,
+			Name:            albName,
+			ArtistName:      albArtist,
+			DirPath:         res.dir,
+			Year:            pickAlbumYear(group),
+			Genre:           pickAlbumGenre(group),
+			CoverSourceType: coverType,
+			CoverSourcePath: coverPath,
+		})
+		if err != nil {
+			return 0, err
+		}
+
+		for _, ps := range group {
+			songArtistID, err := db.UpsertArtist(tx, ps.rec.Artist)
+			if err != nil {
+				return 0, err
+			}
+			ps.rec.AlbumID = albumID
+			ps.rec.ArtistID = songArtistID
+			songID, err := db.UpsertSong(tx, ps.rec)
+			if err != nil {
+				return 0, err
+			}
+			seen[songID] = struct{}{}
+			upserted++
+		}
+
+		// Refresh aggregates immediately so albums and artists are browsable while a large scan runs.
+		if _, err := tx.Exec(`
+			UPDATE albums SET
+				song_count = (SELECT COUNT(*) FROM songs WHERE album_id = ?),
+				duration_sec = COALESCE((SELECT SUM(duration_sec) FROM songs WHERE album_id = ?), 0)
+			WHERE id = ?
+		`, albumID, albumID, albumID); err != nil {
+			return 0, err
+		}
+		if _, err := tx.Exec(`
+			UPDATE artists SET
+				album_count = (SELECT COUNT(*) FROM albums WHERE artist_id = ?)
+			WHERE id = ?
+		`, albArtistID, albArtistID); err != nil {
+			return 0, err
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit dir tx: %w", err)
+	}
+	return upserted, nil
+}
+
+func cueSheetToPendingSongs(base db.SongRecord, sheet *CueSheet, p *ProbeResult, containerAlbum, containerArtist, containerAlbumArtist string, containerYear int, containerGenre string) []pendingSong {
+	albTitle := firstNonEmpty(sheet.Title, containerAlbum)
+	albArtist := firstNonEmpty(sheet.Performer, containerAlbumArtist, containerArtist)
+	year := sheet.Year
+	if year == 0 {
+		year = containerYear
+	}
+	genre := firstNonEmpty(sheet.Genre, containerGenre)
+
+	out := make([]pendingSong, 0, len(sheet.Tracks))
+	for _, tr := range sheet.Tracks {
+		rec := base
+		rec.CueIndex = tr.TrackNo
+		rec.TrackNo = tr.TrackNo
+		rec.Title = tr.Title
+		rec.Artist = firstNonEmpty(tr.Performer, albArtist)
+		rec.Album = albTitle
+		rec.AlbumArtist = albArtist
+		rec.Year = year
+		rec.Genre = genre
+		rec.DurationSec = tr.DurationSec
+		rec.StartSec = tr.StartSec
+		rec.EndSec = sql.NullFloat64{Float64: tr.EndSec, Valid: true}
+		rec.IsCueTrack = true
+		out = append(out, pendingSong{rec: rec, hasAttachedPic: p.HasAttachedPic})
+	}
+	return out
+}
+
+func buildPendingSongs(fpath string, mtime, fileSize int64, p *ProbeResult, opts ScanOptions) []pendingSong {
+	containerAlbum := p.Tag("album")
+	if containerAlbum == "" {
+		containerAlbum = filepath.Base(filepath.Dir(fpath))
+	}
+	containerArtist := p.Tag("artist", "performer")
+	if containerArtist == "" {
+		containerArtist = "Unknown Artist"
+	}
+	containerAlbumArtist := p.Tag("album_artist", "albumartist")
+	containerYear := parseYear(p.Tag("date", "year", "tyer", "tdrc"))
+	containerGenre := p.Tag("genre")
+
+	base := db.SongRecord{
+		SourcePath:  fpath,
+		DiscNo:      1,
+		Suffix:      p.Suffix,
+		BitRate:     p.BitRateKbps,
+		SampleRate:  p.SampleRate,
+		Channels:    p.Channels,
+		SizeBytes:   fileSize,
+		ContentType: p.ContentType,
+		FileMtime:   mtime,
+	}
+
+	// 1. Embedded CUE (only for configured lossless formats). If valid, ignore any external .cue.
+	if opts.EmbeddedCueFormats[p.Suffix] {
+		if cueRaw := p.Tag("cuesheet"); cueRaw != "" {
+			sheet, err := ParseEmbeddedCue(cueRaw, p.DurationSec)
+			if err != nil {
+				slog.Error("embedded CUE parse error", "path", fpath, "err", err)
+			} else {
+				return cueSheetToPendingSongs(base, sheet, p, containerAlbum, containerArtist, containerAlbumArtist, containerYear, containerGenre)
+			}
+		}
+	}
+
+	// 2. Untagged lossless file without embedded CUE:
+	//    Optionally look up external .cue (<stem>.cue -> <filename>.cue) matching this exact file.
+	if isLosslessProbe(p) && !hasCoreTags(p) {
+		if opts.ReadExternalCue {
+			if cueFile, sheet, ok := findMatchingExternalCue(fpath, p.DurationSec); ok {
+				slog.Info("scan matched external CUE for untagged lossless file",
+					"path", fpath,
+					"cue_path", cueFile,
+					"tracks", len(sheet.Tracks),
+				)
+				return cueSheetToPendingSongs(base, sheet, p, containerAlbum, containerArtist, containerAlbumArtist, containerYear, containerGenre)
+			}
+		}
+		slog.Warn("scan skipped untagged lossless file without embedded or matching external CUE",
+			"path", fpath,
+			"suffix", p.Suffix,
+			"codec", p.AudioCodec,
+			"read_external_cue", opts.ReadExternalCue,
+		)
+		return nil
+	}
+	// Skip lossy files that have no title tag.
+	if !isLosslessProbe(p) && p.Tag("title") == "" {
+		slog.Warn("scan skipped lossy file without title tag", "path", fpath, "suffix", p.Suffix, "codec", p.AudioCodec)
+		return nil
+	}
+
+	rec := base
+	rec.TrackNo = parseSlashInt(p.Tag("track", "tracknumber"), 0)
+	rec.DiscNo = parseSlashInt(p.Tag("disc", "discnumber"), 1)
+	rec.Title = firstNonEmpty(p.Tag("title"), strings.TrimSuffix(filepath.Base(fpath), filepath.Ext(fpath)))
+	rec.Artist = containerArtist
+	rec.Album = containerAlbum
+	rec.AlbumArtist = containerAlbumArtist
+	rec.Year = containerYear
+	rec.Genre = containerGenre
+	rec.DurationSec = p.DurationSec
+	rec.EndSec = sql.NullFloat64{Float64: p.DurationSec, Valid: p.DurationSec > 0}
+	return []pendingSong{{rec: rec, hasAttachedPic: p.HasAttachedPic}}
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if v = strings.TrimSpace(v); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func pickAlbumArtist(group []pendingSong) string {
+	for _, ps := range group {
+		if a := strings.TrimSpace(ps.rec.AlbumArtist); a != "" {
+			return a
+		}
+	}
+	first := strings.TrimSpace(group[0].rec.Artist)
+	if first == "" {
+		return "Various Artists"
+	}
+	for _, ps := range group[1:] {
+		if strings.TrimSpace(ps.rec.Artist) != first {
+			return "Various Artists"
+		}
+	}
+	return first
+}
+
+func pickAlbumYear(group []pendingSong) int {
+	for _, ps := range group {
+		if ps.rec.Year > 0 {
+			return ps.rec.Year
+		}
+	}
+	return 0
+}
+
+func pickAlbumGenre(group []pendingSong) string {
+	for _, ps := range group {
+		if g := strings.TrimSpace(ps.rec.Genre); g != "" {
+			return g
+		}
+	}
+	return ""
+}
+
+func isLosslessProbe(p *ProbeResult) bool {
+	switch strings.ToLower(p.Suffix) {
+	case "flac", "tak", "wv", "ape", "tta", "wav", "alac":
+		return true
+	}
+	switch strings.ToLower(p.AudioCodec) {
+	case "flac", "tak", "wavpack", "ape", "tta", "alac":
+		return true
+	}
+	return strings.HasPrefix(strings.ToLower(p.AudioCodec), "pcm_")
+}
+
+func hasCoreTags(p *ProbeResult) bool {
+	return p.Tag("title", "artist", "performer", "album", "album_artist", "albumartist") != ""
+}

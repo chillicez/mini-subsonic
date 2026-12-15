@@ -1,0 +1,13 @@
+.git
+.gitignore
+bin/
+dist/
+data/*.db
+data/*.db-wal
+data/*.db-shm
+cache/covers/*
+cache/transcode/*
+logs/*
+config/config.toml
+.env
+*.log

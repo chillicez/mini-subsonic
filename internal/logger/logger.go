@@ -1,0 +1,116 @@
+package logger
+
+import (
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+type dailyFileWriter struct {
+	mu      sync.Mutex
+	dir     string
+	curDate string
+	file    *os.File
+}
+
+func newDailyFileWriter(dir string) (*dailyFileWriter, error) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, fmt.Errorf("create log dir %q: %w", dir, err)
+	}
+	w := &dailyFileWriter{dir: dir}
+	if err := w.rotateLocked(time.Now().Format("2006-01-02")); err != nil {
+		return nil, err
+	}
+	return w, nil
+}
+
+func (w *dailyFileWriter) rotateLocked(dateStr string) error {
+	if w.file != nil {
+		_ = w.file.Close()
+		w.file = nil
+	}
+	p := filepath.Join(w.dir, fmt.Sprintf("mini-subsonic-%s.log", dateStr))
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return fmt.Errorf("open log file %q: %w", p, err)
+	}
+	w.file = f
+	w.curDate = dateStr
+	return nil
+}
+
+func (w *dailyFileWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	today := time.Now().Format("2006-01-02")
+	if w.file == nil || w.curDate != today {
+		if err := w.rotateLocked(today); err != nil {
+			return 0, err
+		}
+	}
+	return w.file.Write(p)
+}
+
+func (w *dailyFileWriter) Close() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.file != nil {
+		err := w.file.Close()
+		w.file = nil
+		return err
+	}
+	return nil
+}
+
+func (w *dailyFileWriter) CurrentPath() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return filepath.Join(w.dir, fmt.Sprintf("mini-subsonic-%s.log", w.curDate))
+}
+
+// Init configures the global slog default logger writing structured text logs to both
+// stdout and a daily log file inside logDir (if logDir is non-empty).
+// Returns a cleanup function to close the log file and the active log file path.
+func Init(logDir, levelStr string) (cleanup func(), logFilePath string, err error) {
+	level := parseLevel(levelStr)
+	opts := &slog.HandlerOptions{Level: level}
+
+	var writer io.Writer = os.Stdout
+	var fw *dailyFileWriter
+	if strings.TrimSpace(logDir) != "" {
+		fw, err = newDailyFileWriter(logDir)
+		if err != nil {
+			return func() {}, "", err
+		}
+		writer = io.MultiWriter(os.Stdout, fw)
+		logFilePath = fw.CurrentPath()
+	}
+
+	handler := slog.NewTextHandler(writer, opts)
+	slog.SetDefault(slog.New(handler))
+
+	cleanup = func() {
+		if fw != nil {
+			_ = fw.Close()
+		}
+	}
+	return cleanup, logFilePath, nil
+}
+
+func parseLevel(s string) slog.Level {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "debug":
+		return slog.LevelDebug
+	case "warn", "warning":
+		return slog.LevelWarn
+	case "error":
+		return slog.LevelError
+	default:
+		return slog.LevelInfo
+	}
+}
