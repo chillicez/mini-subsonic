@@ -14,7 +14,8 @@
 
 - **标准 Subsonic / OpenSubsonic 协议兼容**
   - 兼容 `Supersonic`、`Feishin`、`Subsonic Player`、`Symfonium`、`Amperfy` 等桌面与移动端客户端，默认 XML 并支持 `f=json` / `f=jsonp`，同时挂载 `/rest/<name>` 与 `/rest/<name>.view`。
-  - 实现 `ping`、`getLicense`、`getOpenSubsonicExtensions`、`getMusicFolders`、`getIndexes`、`getArtists`、`getArtist`、`getAlbum`、`getAlbumList` / `getAlbumList2`、`getMusicDirectory`、`getGenres`、`getSongsByGenre`、`getRandomSongs`、`getSong`、`search3`、`getCoverArt`、`stream`、`startScan`、`getScanStatus`、`getUser`、`getPlaylists`、`getStarred` / `getStarred2`、`scrobble` 等接口。
+  - 实现 `ping`、`getLicense`、`getOpenSubsonicExtensions`、`getMusicFolders`、`getIndexes`、`getArtists`、`getArtist`、`getAlbum`、`getAlbumList` / `getAlbumList2`、`getMusicDirectory`、`getGenres`、`getSongsByGenre`、`getRandomSongs`、`getSong`、`search3`、`getCoverArt`、`stream`、`startScan`、`getScanStatus`、`getUser`、`getPlaylists`、`getStarred` / `getStarred2`、`getPlayQueue` / `savePlayQueue`、`getLyrics` / `getLyricsBySongId`、`scrobble` 等接口。
+  - **歌词支持（内嵌 + 外部 `.lrc`）**：支持普通单曲内嵌 `LYRICS` 标签、内嵌 CUE 整轨的分轨歌词标签（`*track%02d*lyrics*`，如 `Cue_track01_lyrics`）以及同目录 `<title>.lrc` 外部歌词（自动识别 UTF-8 / UTF-16 / Shift-JIS / GB18030）；自动换算 LRC `[offset:±ms]` 为标准时间轴，同时兼容传统 `getLyrics` 与 OpenSubsonic `songLyrics`（同步/非同步结构化歌词）。
   - 支持标准 Subsonic Token (`t+s`) / 明文密码校验，以及 LAN/VPN 免密模式（仅校验用户名 `u`）。
 - **多格式音频与 CUE 整轨拆轨**
   - 支持 `.mp3`、`.m4a`（AAC / ALAC）、`.aac`、`.opus`、`.flac`、`.tak`（仅 TAK 2.x；TAK 1.x 旧编码因 FFmpeg 不支持解码，扫描时自动跳过并记 `WARN` 日志）、`.wv`（WavPack）、`.ape`、`.tta`。
@@ -71,7 +72,8 @@ A lightweight personal **Subsonic / OpenSubsonic** compatible music backend buil
 
 - **Subsonic / OpenSubsonic API Compatibility**
   - Works with `Supersonic`, `Feishin`, `Subsonic Player`, `Symfonium`, `Amperfy`, etc. Supports XML (default) and `f=json` / `f=jsonp` on both `/rest/<name>` and `/rest/<name>.view`.
-  - Implements `ping`, `getLicense`, `getOpenSubsonicExtensions`, `getMusicFolders`, `getIndexes`, `getArtists`, `getArtist`, `getAlbum`, `getAlbumList` / `getAlbumList2`, `getMusicDirectory`, `getGenres`, `getSongsByGenre`, `getRandomSongs`, `getSong`, `search3`, `getCoverArt`, `stream`, `startScan`, `getScanStatus`, `getUser`, `getPlaylists`, `getStarred` / `getStarred2`, and `scrobble`.
+  - Implements `ping`, `getLicense`, `getOpenSubsonicExtensions`, `getMusicFolders`, `getIndexes`, `getArtists`, `getArtist`, `getAlbum`, `getAlbumList` / `getAlbumList2`, `getMusicDirectory`, `getGenres`, `getSongsByGenre`, `getRandomSongs`, `getSong`, `search3`, `getCoverArt`, `stream`, `startScan`, `getScanStatus`, `getUser`, `getPlaylists`, `getStarred` / `getStarred2`, `getPlayQueue` / `savePlayQueue`, `getLyrics` / `getLyricsBySongId`, and `scrobble`.
+  - **Lyrics Support (Embedded + External `.lrc`)**: Reads embedded `LYRICS` tags for normal tracks, per-track embedded CUE lyrics tags (`*track%02d*lyrics*`, e.g. `Cue_track01_lyrics`) for CUE-split tracks, and fallback `<title>.lrc` files (with UTF-8 / UTF-16 / Shift-JIS / GB18030 auto-detection). Automatically normalizes LRC `[offset:±ms]` timestamps and supports both `getLyrics` and OpenSubsonic `songLyrics` (`getLyricsBySongId`).
 - **Multi-Format Audio & CUE Splitting**
   - Supports `.mp3`, `.m4a` (AAC / ALAC), `.aac`, `.opus`, `.flac`, `.tak` (TAK 2.x only; legacy TAK 1.x files are skipped with a `WARN` log because FFmpeg cannot decode them), `.wv` (WavPack), `.ape`, and `.tta`.
   - **Embedded `CUESHEET`**: Configurable via `MINI_SUBSONIC_EMBEDDED_CUE_FORMATS` (default `tak,flac,wv`), splitting tracks by `INDEX 01` (75fps) while skipping `INDEX 00` pregaps.

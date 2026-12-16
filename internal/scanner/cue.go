@@ -390,3 +390,8 @@ func findMatchingExternalCue(audioPath string, totalDurationSec float64) (string
 	}
 	return "", nil, false
 }
+
+// DecodeText decodes UTF-8, UTF-16 (with/without BOM), Shift-JIS, or GB18030 text bytes into UTF-8.
+func DecodeText(data []byte) (text string, encoding string, transcoded bool) {
+	return decodeCueText(data)
+}

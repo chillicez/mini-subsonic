@@ -47,6 +47,8 @@ type Response struct {
 	NowPlaying            *EmptyContainer         `xml:"nowPlaying,omitempty" json:"nowPlaying,omitempty"`
 	ArtistInfo2           *EmptyContainer         `xml:"artistInfo2,omitempty" json:"artistInfo2,omitempty"`
 	AlbumInfo             *EmptyContainer         `xml:"albumInfo,omitempty" json:"albumInfo,omitempty"`
+	Lyrics                *Lyrics                 `xml:"lyrics,omitempty" json:"lyrics,omitempty"`
+	LyricsList            *LyricsList             `xml:"lyricsList,omitempty" json:"lyricsList,omitempty"`
 	SearchResult3         *SearchResult3          `xml:"searchResult3,omitempty" json:"searchResult3,omitempty"`
 	ScanStatus            *ScanStatus             `xml:"scanStatus,omitempty" json:"scanStatus,omitempty"`
 }
@@ -257,3 +259,26 @@ type Starred2 struct {
 }
 
 type EmptyContainer struct{}
+
+type Lyrics struct {
+	Artist string `xml:"artist,attr,omitempty" json:"artist,omitempty"`
+	Title  string `xml:"title,attr,omitempty" json:"title,omitempty"`
+	Value  string `xml:",chardata" json:"value,omitempty"`
+}
+
+type LyricsList struct {
+	StructuredLyrics []StructuredLyrics `xml:"structuredLyrics,omitempty" json:"structuredLyrics,omitempty"`
+}
+
+type StructuredLyrics struct {
+	DisplayArtist string       `xml:"displayArtist,attr,omitempty" json:"displayArtist,omitempty"`
+	DisplayTitle  string       `xml:"displayTitle,attr,omitempty" json:"displayTitle,omitempty"`
+	Lang          string       `xml:"lang,attr" json:"lang"`
+	Synced        bool         `xml:"synced,attr" json:"synced"`
+	Line          []LyricsLine `xml:"line,omitempty" json:"line,omitempty"`
+}
+
+type LyricsLine struct {
+	Start *int64 `xml:"start,attr,omitempty" json:"start,omitempty"`
+	Value string `xml:",chardata" json:"value"`
+}

@@ -40,6 +40,7 @@ func (s *Server) handleGetOpenSubsonicExtensions(w http.ResponseWriter, r *http.
 	resp := okResponse()
 	resp.OpenSubsonicExt = []OpenSubsonicExtension{
 		{Name: "formPost", Versions: []int{1}},
+		{Name: "songLyrics", Versions: []int{1}},
 	}
 	s.writeResponse(w, r, resp)
 }
@@ -802,3 +803,5 @@ func (s *Server) handleGetPlayQueue(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSavePlayQueue(w http.ResponseWriter, r *http.Request) {
 	s.writeResponse(w, r, okResponse())
 }
+
+// handleGetLyrics and handleGetLyricsBySongId are implemented in lyrics.go.

@@ -519,3 +519,50 @@ func scanSongs(rows *sql.Rows) ([]SongRecord, error) {
 	}
 	return out, rows.Err()
 }
+
+// FindSongByArtistTitle looks up a song by case-insensitive title (and optional artist) for getLyrics.
+func (s *Store) FindSongByArtistTitle(artist, title string) (*SongRecord, error) {
+	title = strings.TrimSpace(title)
+	artist = strings.TrimSpace(artist)
+	if title == "" {
+		return nil, nil
+	}
+	var row *sql.Row
+	if artist != "" {
+		row = s.DB.QueryRow(`
+			SELECT id, album_id, artist_id, source_path, cue_index, track_no, disc_no,
+			       title, artist, album, album_artist, year, genre,
+			       duration_sec, start_sec, end_sec, is_cue_track,
+			       suffix, bit_rate, sample_rate, channels, size_bytes, content_type, file_mtime, created_at
+			FROM songs
+			WHERE LOWER(title) = LOWER(?) AND LOWER(artist) = LOWER(?)
+			LIMIT 1
+		`, title, artist)
+	} else {
+		row = s.DB.QueryRow(`
+			SELECT id, album_id, artist_id, source_path, cue_index, track_no, disc_no,
+			       title, artist, album, album_artist, year, genre,
+			       duration_sec, start_sec, end_sec, is_cue_track,
+			       suffix, bit_rate, sample_rate, channels, size_bytes, content_type, file_mtime, created_at
+			FROM songs
+			WHERE LOWER(title) = LOWER(?)
+			LIMIT 1
+		`, title)
+	}
+	var rec SongRecord
+	var isCue int
+	err := row.Scan(
+		&rec.ID, &rec.AlbumID, &rec.ArtistID, &rec.SourcePath, &rec.CueIndex, &rec.TrackNo, &rec.DiscNo,
+		&rec.Title, &rec.Artist, &rec.Album, &rec.AlbumArtist, &rec.Year, &rec.Genre,
+		&rec.DurationSec, &rec.StartSec, &rec.EndSec, &isCue,
+		&rec.Suffix, &rec.BitRate, &rec.SampleRate, &rec.Channels, &rec.SizeBytes, &rec.ContentType, &rec.FileMtime, &rec.CreatedAt,
+	)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	rec.IsCueTrack = isCue == 1
+	return &rec, nil
+}

@@ -5,7 +5,9 @@ import (
 	"encoding/xml"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"mini-subsonic/internal/config"
@@ -76,6 +78,8 @@ func TestAndroidAndSymfoniumEndpoints(t *testing.T) {
 		"/rest/getBookmarks.view?u=blazar&v=1.16.1&c=Symfonium",
 		"/rest/getPlayQueue.view?u=blazar&v=1.16.1&c=SubsonicPlayer",
 		"/rest/savePlayQueue.view?u=blazar&v=1.16.1&c=SubsonicPlayer&id=1",
+		"/rest/getLyrics?u=blazar&v=1.16.1&c=Tempus&artist=TestArtist&title=Track+One",
+		"/rest/getLyricsBySongId?u=blazar&v=1.16.1&c=Tempus&id=1",
 		"/rest/getArtistInfo2.view?u=blazar&v=1.16.1&c=Symfonium&id=1",
 		"/rest/getAlbumInfo2.view?u=blazar&v=1.16.1&c=Symfonium&id=1",
 		"/rest/search3.view?u=blazar&v=1.16.1&c=Symfonium&query=&artistCount=500&albumCount=500&songCount=500",
@@ -126,5 +130,65 @@ func TestAndroidAndSymfoniumEndpoints(t *testing.T) {
 	}
 	if len(gEnv.R.Genres.Genre) != 1 || gEnv.R.Genres.Genre[0].Value != "Rock" || gEnv.R.Genres.Genre[0].SongCount != 1 {
 		t.Fatalf("unexpected getGenres: %+v", gEnv.R.Genres.Genre)
+	}
+}
+
+func TestLyricsLookupAndParsing(t *testing.T) {
+	tmp := t.TempDir()
+	musicDir := filepath.Join(tmp, "AlbumDir")
+	_ = os.MkdirAll(musicDir, 0o755)
+	audioPath := filepath.Join(musicDir, "CDImage.tak")
+	_ = os.WriteFile(audioPath, []byte("dummy"), 0o644)
+	lrcPath := filepath.Join(musicDir, "Track One.lrc")
+	_ = os.WriteFile(lrcPath, []byte("[ti:Track One]\r\n[00:04.98]Hello world\r\n[00:10.50]Second line\r\n"), 0o644)
+
+	store, err := db.Open(filepath.Join(tmp, "lyrics.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	tx, _ := store.DB.Begin()
+	artID, _ := db.UpsertArtist(tx, "TestArtist")
+	albID, _ := db.UpsertAlbum(tx, db.AlbumRecord{ArtistID: artID, Name: "Alb", ArtistName: "TestArtist", DirPath: musicDir})
+	song1, _ := db.UpsertSong(tx, db.SongRecord{
+		AlbumID: albID, ArtistID: artID, SourcePath: audioPath, CueIndex: 1, TrackNo: 1, IsCueTrack: true,
+		Title: "Track One", Artist: "TestArtist", Album: "Alb", Suffix: "tak", ContentType: "audio/x-tak",
+	})
+	song2, _ := db.UpsertSong(tx, db.SongRecord{
+		AlbumID: albID, ArtistID: artID, SourcePath: audioPath, CueIndex: 2, TrackNo: 2, IsCueTrack: true,
+		Title: "No Lyrics Track", Artist: "TestArtist", Album: "Alb", Suffix: "tak", ContentType: "audio/x-tak",
+	})
+	_, _ = db.PruneAndRecompute(tx, map[int64]struct{}{song1: {}, song2: {}})
+	_ = tx.Commit()
+
+	cfg := config.Default()
+	cfg.CoverCacheDir = filepath.Join(tmp, "covers")
+	cfg.TranscodeCacheDir = filepath.Join(tmp, "transcode")
+	srv, err := NewServer(cfg, store, scanner.NewManager(store, tmp, scanner.ScanOptions{}))
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	h := srv.Handler()
+
+	// 1. getLyrics finds Track One.lrc
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/rest/getLyrics?u=blazar&v=1.16.1&c=Tempus&artist=TestArtist&title=Track+One&f=json", nil))
+	if !strings.Contains(rec.Body.String(), "Hello world") {
+		t.Fatalf("getLyrics expected LRC content, got: %s", rec.Body.String())
+	}
+
+	// 2. getLyricsBySongId returns synced structuredLyrics with start=4980
+	rec2 := httptest.NewRecorder()
+	h.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/rest/getLyricsBySongId?u=blazar&v=1.16.1&c=Tempus&id=1&f=json", nil))
+	if !strings.Contains(rec2.Body.String(), `"synced":true`) || !strings.Contains(rec2.Body.String(), `"start":4980`) {
+		t.Fatalf("getLyricsBySongId expected synced LRC, got: %s", rec2.Body.String())
+	}
+
+	// 3. Song without .lrc or LYRICS tag returns empty lyricsList
+	rec3 := httptest.NewRecorder()
+	h.ServeHTTP(rec3, httptest.NewRequest(http.MethodGet, "/rest/getLyricsBySongId?u=blazar&v=1.16.1&c=Tempus&id=2&f=json", nil))
+	if strings.Contains(rec3.Body.String(), "structuredLyrics") {
+		t.Fatalf("expected empty lyricsList for song without lyrics, got: %s", rec3.Body.String())
 	}
 }

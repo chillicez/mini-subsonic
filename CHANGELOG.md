@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.6 (2026-12-16)
+
+### 中文
+- **完整歌词支持（内嵌 + 外部 `.lrc`）**：
+  - 新增 `/rest/getLyrics(.view)` 与 OpenSubsonic `songLyrics` v1（`/rest/getLyricsBySongId(.view)`），支持同步时间轴与纯文本歌词。
+  - 普通单曲优先读取音频内嵌 `LYRICS` 标签，未命中时回退查找同目录 `<title>.lrc` / `<音频文件名>.lrc`。
+  - 内嵌 CUE 分轨曲目优先读取容器内精确匹配 `*track%02d*lyrics*` 的分轨歌词标签（如 `Cue_track01_lyrics`），未命中时回退查找同目录 `<title>.lrc`。
+  - 自动根据 LRC 中的 `[offset:±ms]` 将所有时间戳换算为标准时间并移除 `[offset]` 标签，确保不支持 `offset` 的客户端也能精准同步；外部 `.lrc` 同样支持 UTF-8 / UTF-16 / Shift-JIS / GB18030 自动解码。
+
+### English
+- **Full Lyrics Support (Embedded + External `.lrc`)**:
+  - Added `/rest/getLyrics(.view)` and OpenSubsonic `songLyrics` v1 (`/rest/getLyricsBySongId(.view)`) with synced and unsynced lyrics support.
+  - Normal tracks check embedded `LYRICS` tags first, then fall back to `<title>.lrc` / `<audio_stem>.lrc`.
+  - CUE-split tracks check container per-track `*track%02d*lyrics*` tags (e.g. `Cue_track01_lyrics`) first, then fall back to `<title>.lrc`.
+  - Automatically normalizes LRC `[offset:±ms]` timestamps so clients without `[offset]` support stay in sync; external `.lrc` files support UTF-8 / UTF-16 / Shift-JIS / GB18030 auto-decoding.
+
+---
+
 ## v0.5 (2026-12-16)
 
 ### 中文
