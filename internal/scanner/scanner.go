@@ -51,6 +51,7 @@ type ScanOptions struct {
 	EmbeddedCueFormats map[string]bool
 	ReadExternalCue    bool
 	LossyCueMinMinutes int
+	ForceFull          bool
 }
 
 type ScanSummary struct {
@@ -168,7 +169,7 @@ func FullScan(store *db.Store, mediaRoot string, opts ScanOptions) (*ScanSummary
 	reprobeAll := true
 	if len(existing) > 0 {
 		summary.Mode = "incremental"
-		reprobeAll = storedFingerprint != fingerprint
+		reprobeAll = opts.ForceFull || storedFingerprint != fingerprint
 		summary.ReprobeAll = reprobeAll
 	}
 

@@ -206,6 +206,7 @@ func runScan(args []string) {
 	embeddedCue := fs.String("embedded-cue-formats", "", "Comma-separated lossless formats to check for embedded CUE")
 	readExtCue := fs.Bool("read-external-cue", false, "Look up external .cue for untagged lossless files without embedded CUE")
 	lossyCueMin := fs.Int("lossy-cue-min-minutes", -1, "Split lossy mixes longer than X minutes using matching external .cue (0 disables)")
+	forceFull := fs.Bool("full", false, "Force a full re-probe of all audio files even when library.db is non-empty")
 	_ = fs.Parse(args)
 	readExtCueSet := false
 	fs.Visit(func(f *flag.Flag) {
@@ -255,7 +256,7 @@ func runScan(args []string) {
 	jmode, _ := store.JournalMode()
 
 	start := time.Now()
-	summary, err := scanner.FullScan(store, cfg.MediaRoot, scanner.ScanOptions{EmbeddedCueFormats: config.ParseEmbeddedCueFormats(cfg.EmbeddedCueFormats), ReadExternalCue: cfg.ReadExternalCue, LossyCueMinMinutes: cfg.LossyCueMinMinutes})
+	summary, err := scanner.FullScan(store, cfg.MediaRoot, scanner.ScanOptions{EmbeddedCueFormats: config.ParseEmbeddedCueFormats(cfg.EmbeddedCueFormats), ReadExternalCue: cfg.ReadExternalCue, LossyCueMinMinutes: cfg.LossyCueMinMinutes, ForceFull: *forceFull})
 	if err != nil {
 		slog.Error("full scan failed", "media_root", cfg.MediaRoot, "err", err)
 		os.Exit(1)

@@ -94,6 +94,8 @@ func (s *Server) registerRoutes() {
 	s.handleRest("scrobble", s.handleScrobble)
 	s.handleRest("getInternetRadioStations", s.handleGetInternetRadioStations)
 	s.handleRest("getBookmarks", s.handleGetBookmarks)
+	s.handleRest("getPlayQueue", s.handleGetPlayQueue)
+	s.handleRest("savePlayQueue", s.handleSavePlayQueue)
 	s.handleRest("getNowPlaying", s.handleGetNowPlaying)
 	s.handleRest("getArtistInfo2", s.handleGetArtistInfo2)
 	s.handleRest("getAlbumInfo2", s.handleGetAlbumInfo2)

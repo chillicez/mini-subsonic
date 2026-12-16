@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.5 (2026-12-16)
+
+### 中文
+- **补齐播放队列接口**：新增 `/rest/getPlayQueue(.view)` 与 `/rest/savePlayQueue(.view)`，消除 `Subsonic Player` 等客户端轮询播放队列产生的 `WARN` 日志。
+- **强制全量重扫参数**：`mini-subsonic scan` 新增 `-full` 参数（如 `docker exec mini-subsonic mini-subsonic scan -full`），无需停容器或删库即可随时触发全量重扫。
+
+### English
+- **Play Queue Endpoints**: Added `/rest/getPlayQueue(.view)` and `/rest/savePlayQueue(.view)` to stop `WARN` log spam from clients such as `Subsonic Player`.
+- **Force Full Rescan Flag**: Added `-full` flag to `mini-subsonic scan` (e.g. `docker exec mini-subsonic mini-subsonic scan -full`) to trigger a full re-probe without stopping the container or deleting `library.db`.
+
+---
+
 ## v0.4 (2026-12-16)
 
 ### 中文

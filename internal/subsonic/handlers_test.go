@@ -74,6 +74,8 @@ func TestAndroidAndSymfoniumEndpoints(t *testing.T) {
 		"/rest/scrobble.view?u=blazar&v=1.16.1&c=Symfonium&id=1",
 		"/rest/getInternetRadioStations.view?u=blazar&v=1.16.1&c=Symfonium",
 		"/rest/getBookmarks.view?u=blazar&v=1.16.1&c=Symfonium",
+		"/rest/getPlayQueue.view?u=blazar&v=1.16.1&c=SubsonicPlayer",
+		"/rest/savePlayQueue.view?u=blazar&v=1.16.1&c=SubsonicPlayer&id=1",
 		"/rest/getArtistInfo2.view?u=blazar&v=1.16.1&c=Symfonium&id=1",
 		"/rest/getAlbumInfo2.view?u=blazar&v=1.16.1&c=Symfonium&id=1",
 		"/rest/search3.view?u=blazar&v=1.16.1&c=Symfonium&query=&artistCount=500&albumCount=500&songCount=500",

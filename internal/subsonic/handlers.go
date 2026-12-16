@@ -794,3 +794,11 @@ func (s *Server) handleGetTopSongs(w http.ResponseWriter, r *http.Request) {
 	resp.TopSongs = &SongsList{}
 	s.writeResponse(w, r, resp)
 }
+
+func (s *Server) handleGetPlayQueue(w http.ResponseWriter, r *http.Request) {
+	s.writeResponse(w, r, okResponse())
+}
+
+func (s *Server) handleSavePlayQueue(w http.ResponseWriter, r *http.Request) {
+	s.writeResponse(w, r, okResponse())
+}
