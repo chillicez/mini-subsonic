@@ -1,5 +1,33 @@
 # Changelog
 
+## v0.7 (2026-12-17)
+
+### 中文
+- **封面指纹持久化（解决重扫封面错位）**：
+  - `albums` 表新增 `cover_hash` 字段并基于封面路径生成稳定指纹 ID（`cv-<hash>`），同时用于 Subsonic `coverArt` ID 与 `cache/covers/` 缓存文件名（`cv_<hash>_<size>.jpg`）。
+  - 媒体库重扫或重建 `library.db` 后，只要专辑封面文件路径未变，客户端缓存的封面 ID 与服务端完全一致，不再出现封面错位。
+- **书签持久化与断点续播**：
+  - 新增 SQLite `bookmarks` 表并实现 `/rest/createBookmark(.view)`、`/rest/deleteBookmark(.view)`、`/rest/getBookmarks(.view)` 接口。
+  - 支持 Symfonium 等客户端保存和恢复播放进度，重启服务器后书签不丢失，并消除未处理接口的 `WARN` 日志。
+- **内嵌 CUE 容器标签优先级与 `discNumber` 规范化**：
+  - 对于多轨内嵌 CUE 的无损文件（`.tak` / `.flac` / `.wv` 等），容器标签（`disc`/`discnumber`、`album_artist`/`albumartist`/`album artist`、`album`、`date`/`year`/`tyer`/`tdrc`、`genre` 以及分轨 `cue_trackXX_title`/`cue_trackXX_artist`）优先级高于内嵌 CUE 解析出的同名元数据。
+  - `discNumber` 遇到 `1/2`、`2/2` 等分数格式时仅提取并传输分子（`1`、`2`），不传输分母；同时支持解析 CUE 中的 `REM DISCNUMBER` 作为回退。
+  - 升级 `scanSchemaVersion` 至 `6`，下次扫描自动重扫更新多碟专辑的 `discNumber` 与标签信息。
+
+### English
+- **Stable Cover Art Fingerprints**:
+  - Added `cover_hash` column to `albums` and deterministic fingerprint IDs (`cv-<hash>`) used for both Subsonic `coverArt` IDs and `cache/covers/` filenames (`cv_<hash>_<size>.jpg`).
+  - Rebuilding or rescanning `library.db` preserves identical cover IDs as long as cover file paths are unchanged, preventing client-side cover art mismatches.
+- **SQLite-Persisted Bookmarks**:
+  - Added `bookmarks` table and implemented `/rest/createBookmark(.view)`, `/rest/deleteBookmark(.view)`, and `/rest/getBookmarks(.view)`.
+  - Enables cross-restart playback resume in clients such as Symfonium and removes unhandled-endpoint `WARN` logs.
+- **Embedded CUE Container Tag Priority & `discNumber` Normalization**:
+  - For embedded-CUE lossless files (`.tak`, `.flac`, `.wv`, etc.), container tags (`disc`/`discnumber`, `album_artist`/`albumartist`/`album artist`, `album`, `date`/`year`/`tyer`/`tdrc`, `genre`, and per-track `cue_trackXX_title`/`cue_trackXX_artist`) now take priority over metadata parsed from the embedded CUE sheet.
+  - Parses fractional `discNumber` values like `1/2` or `2/2` as numerator-only (`1`, `2`), and supports `REM DISCNUMBER` in CUE sheets as fallback.
+  - Bumped `scanSchemaVersion` to `6` so existing libraries automatically re-probe multi-disc metadata on the next scan.
+
+---
+
 ## v0.6 (2026-12-16)
 
 ### 中文

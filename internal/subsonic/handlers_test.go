@@ -192,3 +192,51 @@ func TestLyricsLookupAndParsing(t *testing.T) {
 		t.Fatalf("expected empty lyricsList for song without lyrics, got: %s", rec3.Body.String())
 	}
 }
+
+func TestBookmarksLifecycle(t *testing.T) {
+	srv := setupTestServer(t)
+	h := srv.Handler()
+
+	// 1. Create bookmark
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/rest/createBookmark.view?u=blazar&v=1.16.1&c=Symfonium&id=1&position=45200&comment=resume&f=json", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"ok"`) {
+		t.Fatalf("createBookmark failed: %s", rec.Body.String())
+	}
+
+	// 2. Get bookmarks (JSON & XML)
+	rec2 := httptest.NewRecorder()
+	h.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/rest/getBookmarks.view?u=blazar&v=1.16.1&c=Symfonium&f=json", nil))
+	if !strings.Contains(rec2.Body.String(), `"position":45200`) || !strings.Contains(rec2.Body.String(), `"Track One"`) {
+		t.Fatalf("getBookmarks JSON missing entry: %s", rec2.Body.String())
+	}
+	recXML := httptest.NewRecorder()
+	h.ServeHTTP(recXML, httptest.NewRequest(http.MethodGet, "/rest/getBookmarks.view?u=blazar&v=1.16.1&c=Symfonium", nil))
+	if !strings.Contains(recXML.Body.String(), `position="45200"`) {
+		t.Fatalf("getBookmarks XML missing position: %s", recXML.Body.String())
+	}
+
+	// 3. Update bookmark position
+	recUpd := httptest.NewRecorder()
+	h.ServeHTTP(recUpd, httptest.NewRequest(http.MethodGet, "/rest/createBookmark.view?u=blazar&v=1.16.1&c=Symfonium&id=1&position=90000&f=json", nil))
+	if !strings.Contains(recUpd.Body.String(), `"status":"ok"`) {
+		t.Fatalf("update bookmark failed: %s", recUpd.Body.String())
+	}
+	rec3 := httptest.NewRecorder()
+	h.ServeHTTP(rec3, httptest.NewRequest(http.MethodGet, "/rest/getBookmarks.view?u=blazar&v=1.16.1&c=Symfonium&f=json", nil))
+	if !strings.Contains(rec3.Body.String(), `"position":90000`) {
+		t.Fatalf("updated position not reflected: %s", rec3.Body.String())
+	}
+
+	// 4. Delete bookmark
+	recDel := httptest.NewRecorder()
+	h.ServeHTTP(recDel, httptest.NewRequest(http.MethodGet, "/rest/deleteBookmark.view?u=blazar&v=1.16.1&c=Symfonium&id=1&f=json", nil))
+	if !strings.Contains(recDel.Body.String(), `"status":"ok"`) {
+		t.Fatalf("deleteBookmark failed: %s", recDel.Body.String())
+	}
+	rec4 := httptest.NewRecorder()
+	h.ServeHTTP(rec4, httptest.NewRequest(http.MethodGet, "/rest/getBookmarks.view?u=blazar&v=1.16.1&c=Symfonium&f=json", nil))
+	if strings.Contains(rec4.Body.String(), `"Track One"`) {
+		t.Fatalf("deleted bookmark still returned: %s", rec4.Body.String())
+	}
+}

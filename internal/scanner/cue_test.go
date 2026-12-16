@@ -278,3 +278,103 @@ func TestDetectTakCodecType(t *testing.T) {
 		t.Fatalf("TAK 2.x: got codec=%d ok=%v, want codec=2 ok=true", codec, ok)
 	}
 }
+
+func TestEmbeddedCueContainerTagPriorityAndDiscNumber(t *testing.T) {
+	cueRaw := `REM GENRE CueGenre
+REM DATE 2001
+REM DISCNUMBER 1/2
+PERFORMER "Cue Performer"
+TITLE "Cue Album"
+FILE "OMTR-00018.wav" WAVE
+  TRACK 01 AUDIO
+    TITLE "Track One Cue"
+    PERFORMER "Cue Track Artist"
+    INDEX 01 00:00:00
+  TRACK 02 AUDIO
+    TITLE "Track Two Cue"
+    PERFORMER "Cue Track 2 Artist"
+    INDEX 01 03:00:00
+`
+	p := &ProbeResult{
+		Suffix:      "tak",
+		AudioCodec:  "tak",
+		DurationSec: 400,
+		BitRateKbps: 900,
+		ContentType: "audio/x-tak",
+		Tags: map[string]string{
+			"cuesheet":           cueRaw,
+			"disc":               "2/2",
+			"album":              "DECADE",
+			"album artist":       "Obscure Music Team",
+			"year":               "2012/08/13",
+			"genre":              "Trance",
+			"cue_track01_title":  "Track One Tag",
+			"cue_track01_artist": "Tag Track Artist",
+		},
+	}
+	opts := ScanOptions{
+		EmbeddedCueFormats: map[string]bool{"tak": true},
+	}
+	songs := buildPendingSongs("/music/DECADE/OMTR-00018.tak", 100, 1000, p, opts)
+	if len(songs) != 2 {
+		t.Fatalf("expected 2 songs, got %d", len(songs))
+	}
+	s1 := songs[0].rec
+	if s1.DiscNo != 2 {
+		t.Errorf("expected DiscNo=2 from container tag 2/2, got %d", s1.DiscNo)
+	}
+	if s1.Album != "DECADE" {
+		t.Errorf("expected Album=DECADE, got %q", s1.Album)
+	}
+	if s1.AlbumArtist != "Obscure Music Team" {
+		t.Errorf("expected AlbumArtist=Obscure Music Team, got %q", s1.AlbumArtist)
+	}
+	if s1.Year != 2012 {
+		t.Errorf("expected Year=2012, got %d", s1.Year)
+	}
+	if s1.Genre != "Trance" {
+		t.Errorf("expected Genre=Trance, got %q", s1.Genre)
+	}
+	if s1.Title != "Track One Tag" {
+		t.Errorf("expected Track 1 Title from container tag, got %q", s1.Title)
+	}
+	if s1.Artist != "Tag Track Artist" {
+		t.Errorf("expected Track 1 Artist from container tag, got %q", s1.Artist)
+	}
+
+	s2 := songs[1].rec
+	if s2.DiscNo != 2 {
+		t.Errorf("expected Track 2 DiscNo=2, got %d", s2.DiscNo)
+	}
+	if s2.Title != "Track Two Cue" || s2.Artist != "Cue Track 2 Artist" {
+		t.Errorf("expected Track 2 fallback to CUE, got title=%q artist=%q", s2.Title, s2.Artist)
+	}
+}
+
+func TestCueRemDiscNumberFallback(t *testing.T) {
+	cueRaw := `REM DISCNUMBER 3/4
+PERFORMER "Cue Performer"
+TITLE "Cue Album"
+FILE "disc3.wav" WAVE
+  TRACK 01 AUDIO
+    TITLE "Intro"
+    INDEX 01 00:00:00
+`
+	p := &ProbeResult{
+		Suffix:      "tak",
+		AudioCodec:  "tak",
+		DurationSec: 120,
+		Tags: map[string]string{
+			"cuesheet": cueRaw,
+		},
+	}
+	songs := buildPendingSongs("/music/Album/disc3.tak", 100, 1000, p, ScanOptions{
+		EmbeddedCueFormats: map[string]bool{"tak": true},
+	})
+	if len(songs) != 1 {
+		t.Fatalf("expected 1 song, got %d", len(songs))
+	}
+	if songs[0].rec.DiscNo != 3 {
+		t.Errorf("expected DiscNo=3 from REM DISCNUMBER 3/4, got %d", songs[0].rec.DiscNo)
+	}
+}

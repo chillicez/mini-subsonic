@@ -67,6 +67,13 @@ func (s *Server) handleGetCoverArt(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) resolveCoverAlbum(rawID string) (*db.AlbumRecord, error) {
+	if strings.HasPrefix(rawID, "cv-") {
+		hash := strings.TrimSpace(strings.TrimPrefix(rawID, "cv-"))
+		if hash == "" {
+			return nil, nil
+		}
+		return s.store.GetAlbumByCoverHash(hash)
+	}
 	id, ok := parseIDParam(rawID)
 	if !ok {
 		return nil, nil
@@ -96,6 +103,9 @@ func (s *Server) resolveCoverAlbum(rawID string) (*db.AlbumRecord, error) {
 // coverCacheKey identifies the cover source by path, mtime and size, so cache entries are
 // invalidated when the source changes or when album IDs are reused after a DB rebuild.
 func coverCacheKey(album *db.AlbumRecord) (string, error) {
+	if album.CoverHash != "" {
+		return "cv_" + album.CoverHash, nil
+	}
 	st, err := os.Stat(album.CoverSourcePath)
 	if err != nil {
 		return "", err

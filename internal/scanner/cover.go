@@ -1,6 +1,8 @@
 package scanner
 
 import (
+	"crypto/sha1"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -57,4 +59,18 @@ func FindExternalCover(dirPath string) (string, bool) {
 		return cands[i].lower < cands[j].lower
 	})
 	return cands[0].fullPath, true
+}
+
+// ComputeCoverHash returns a stable 16-char hex fingerprint derived from the cover source's
+// path, mtime, and size — independent of auto-increment album IDs.
+func ComputeCoverHash(coverPath string) string {
+	if coverPath == "" {
+		return ""
+	}
+	st, err := os.Stat(coverPath)
+	if err != nil {
+		return ""
+	}
+	sum := sha1.Sum([]byte(fmt.Sprintf("%s|%d|%d", coverPath, st.ModTime().UnixNano(), st.Size())))
+	return fmt.Sprintf("%x", sum[:8])
 }

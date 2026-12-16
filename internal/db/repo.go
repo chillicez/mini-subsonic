@@ -17,6 +17,7 @@ type AlbumRecord struct {
 	Genre           string
 	CoverSourceType string
 	CoverSourcePath string
+	CoverHash       string
 	SongCount       int
 	DurationSec     float64
 	CreatedAt       string
@@ -84,8 +85,8 @@ func UpsertAlbum(tx *sql.Tx, rec AlbumRecord) (int64, error) {
 	_, err := tx.Exec(`
 		INSERT INTO albums (
 			artist_id, name, artist_name, dir_path, year, genre,
-			cover_source_type, cover_source_path, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			cover_source_type, cover_source_path, cover_hash, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(dir_path, name) DO UPDATE SET
 			artist_id         = excluded.artist_id,
 			artist_name       = excluded.artist_name,
@@ -93,9 +94,10 @@ func UpsertAlbum(tx *sql.Tx, rec AlbumRecord) (int64, error) {
 			genre             = excluded.genre,
 			cover_source_type = excluded.cover_source_type,
 			cover_source_path = excluded.cover_source_path,
+			cover_hash        = excluded.cover_hash,
 			updated_at        = excluded.updated_at
 	`, rec.ArtistID, name, rec.ArtistName, rec.DirPath, rec.Year, rec.Genre,
-		rec.CoverSourceType, rec.CoverSourcePath, now, now)
+		rec.CoverSourceType, rec.CoverSourcePath, rec.CoverHash, now, now)
 	if err != nil {
 		return 0, fmt.Errorf("upsert album %q: %w", name, err)
 	}
@@ -237,7 +239,7 @@ func PruneAndRecompute(tx *sql.Tx, seenSongIDs map[int64]struct{}) (deletedSongs
 func (s *Store) ListAlbums() ([]AlbumRecord, error) {
 	rows, err := s.DB.Query(`
 		SELECT id, artist_id, name, artist_name, dir_path, year, genre,
-		       cover_source_type, cover_source_path, song_count, duration_sec, created_at
+		       cover_source_type, cover_source_path, cover_hash, song_count, duration_sec, created_at
 		FROM albums
 		ORDER BY dir_path ASC, name ASC
 	`)
@@ -251,7 +253,7 @@ func (s *Store) ListAlbums() ([]AlbumRecord, error) {
 		var a AlbumRecord
 		if err := rows.Scan(
 			&a.ID, &a.ArtistID, &a.Name, &a.ArtistName, &a.DirPath, &a.Year, &a.Genre,
-			&a.CoverSourceType, &a.CoverSourcePath, &a.SongCount, &a.DurationSec, &a.CreatedAt,
+			&a.CoverSourceType, &a.CoverSourcePath, &a.CoverHash, &a.SongCount, &a.DurationSec, &a.CreatedAt,
 		); err != nil {
 			return nil, err
 		}

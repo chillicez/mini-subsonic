@@ -60,7 +60,7 @@ func (s *Store) GetArtistByID(id int64) (*ArtistRecord, error) {
 func (s *Store) ListAlbumsByArtist(artistID int64) ([]AlbumRecord, error) {
 	rows, err := s.DB.Query(`
 		SELECT id, artist_id, name, artist_name, dir_path, year, genre,
-		       cover_source_type, cover_source_path, song_count, duration_sec, created_at
+		       cover_source_type, cover_source_path, cover_hash, song_count, duration_sec, created_at
 		FROM albums
 		WHERE artist_id = ?
 		ORDER BY year ASC, name COLLATE NOCASE ASC
@@ -77,12 +77,12 @@ func (s *Store) GetAlbumByID(id int64) (*AlbumRecord, error) {
 	var a AlbumRecord
 	err := s.DB.QueryRow(`
 		SELECT id, artist_id, name, artist_name, dir_path, year, genre,
-		       cover_source_type, cover_source_path, song_count, duration_sec, created_at
+		       cover_source_type, cover_source_path, cover_hash, song_count, duration_sec, created_at
 		FROM albums
 		WHERE id = ?
 	`, id).Scan(
 		&a.ID, &a.ArtistID, &a.Name, &a.ArtistName, &a.DirPath, &a.Year, &a.Genre,
-		&a.CoverSourceType, &a.CoverSourcePath, &a.SongCount, &a.DurationSec, &a.CreatedAt,
+		&a.CoverSourceType, &a.CoverSourcePath, &a.CoverHash, &a.SongCount, &a.DurationSec, &a.CreatedAt,
 	)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -142,7 +142,7 @@ func (s *Store) ListAlbumsQuery(opt AlbumListOptions) ([]AlbumRecord, error) {
 
 	q := `
 		SELECT id, artist_id, name, artist_name, dir_path, year, genre,
-		       cover_source_type, cover_source_path, song_count, duration_sec, created_at
+		       cover_source_type, cover_source_path, cover_hash, song_count, duration_sec, created_at
 		FROM albums
 	`
 	if len(where) > 0 {
@@ -238,7 +238,7 @@ func (s *Store) SearchAlbums(query string, limit, offset int) ([]AlbumRecord, er
 	like := escapeLike(query)
 	rows, err := s.DB.Query(`
 		SELECT id, artist_id, name, artist_name, dir_path, year, genre,
-		       cover_source_type, cover_source_path, song_count, duration_sec, created_at
+		       cover_source_type, cover_source_path, cover_hash, song_count, duration_sec, created_at
 		FROM albums
 		WHERE name LIKE ? ESCAPE '\' COLLATE NOCASE OR artist_name LIKE ? ESCAPE '\' COLLATE NOCASE
 		ORDER BY name COLLATE NOCASE ASC
@@ -298,7 +298,7 @@ func scanAlbums(rows *sql.Rows) ([]AlbumRecord, error) {
 		var a AlbumRecord
 		if err := rows.Scan(
 			&a.ID, &a.ArtistID, &a.Name, &a.ArtistName, &a.DirPath, &a.Year, &a.Genre,
-			&a.CoverSourceType, &a.CoverSourcePath, &a.SongCount, &a.DurationSec, &a.CreatedAt,
+			&a.CoverSourceType, &a.CoverSourcePath, &a.CoverHash, &a.SongCount, &a.DurationSec, &a.CreatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -565,4 +565,122 @@ func (s *Store) FindSongByArtistTitle(artist, title string) (*SongRecord, error)
 	}
 	rec.IsCueTrack = isCue == 1
 	return &rec, nil
+}
+
+func (s *Store) GetAlbumByCoverHash(hash string) (*AlbumRecord, error) {
+	var a AlbumRecord
+	err := s.DB.QueryRow(`
+		SELECT id, artist_id, name, artist_name, dir_path, year, genre,
+		       cover_source_type, cover_source_path, cover_hash, song_count, duration_sec, created_at
+		FROM albums
+		WHERE cover_hash = ?
+		LIMIT 1
+	`, hash).Scan(
+		&a.ID, &a.ArtistID, &a.Name, &a.ArtistName, &a.DirPath, &a.Year, &a.Genre,
+		&a.CoverSourceType, &a.CoverSourcePath, &a.CoverHash, &a.SongCount, &a.DurationSec, &a.CreatedAt,
+	)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &a, nil
+}
+
+// LookupAlbumCoverIDs batch-fetches coverArt IDs (cv-<hash>, or al-<id> fallback) for album IDs.
+func (s *Store) LookupAlbumCoverIDs(ids []int64) (map[int64]string, error) {
+	out := make(map[int64]string, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	rows, err := s.DB.Query(`SELECT id, cover_source_type, cover_hash FROM albums WHERE id IN (`+placeholders+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var ct, ch string
+		if err := rows.Scan(&id, &ct, &ch); err != nil {
+			return nil, err
+		}
+		if ct != "" && ct != "none" {
+			if ch != "" {
+				out[id] = "cv-" + ch
+			} else {
+				out[id] = fmt.Sprintf("al-%d", id)
+			}
+		}
+	}
+	return out, rows.Err()
+}
+
+type BookmarkRecord struct {
+	Username   string
+	SongID     int64
+	PositionMs int64
+	Comment    string
+	CreatedAt  string
+	ChangedAt  string
+	Song       SongRecord
+}
+
+func (s *Store) UpsertBookmark(username string, songID, positionMs int64, comment string) error {
+	now := nowISO()
+	_, err := s.DB.Exec(`
+		INSERT INTO bookmarks (username, song_id, position_ms, comment, created_at, changed_at)
+		VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(username, song_id) DO UPDATE SET
+			position_ms = excluded.position_ms,
+			comment     = excluded.comment,
+			changed_at  = excluded.changed_at
+	`, username, songID, positionMs, comment, now, now)
+	return err
+}
+
+func (s *Store) DeleteBookmark(username string, songID int64) error {
+	_, err := s.DB.Exec(`DELETE FROM bookmarks WHERE username = ? AND song_id = ?`, username, songID)
+	return err
+}
+
+func (s *Store) ListBookmarks(username string) ([]BookmarkRecord, error) {
+	rows, err := s.DB.Query(`
+		SELECT b.username, b.song_id, b.position_ms, b.comment, b.created_at, b.changed_at,
+		       s.id, s.album_id, s.artist_id, s.source_path, s.cue_index, s.track_no, s.disc_no,
+		       s.title, s.artist, s.album, s.album_artist, s.year, s.genre,
+		       s.duration_sec, s.start_sec, s.end_sec, s.is_cue_track,
+		       s.suffix, s.bit_rate, s.sample_rate, s.channels, s.size_bytes, s.content_type, s.file_mtime, s.created_at
+		FROM bookmarks b
+		JOIN songs s ON s.id = b.song_id
+		WHERE b.username = ?
+		ORDER BY b.changed_at DESC
+	`, username)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []BookmarkRecord
+	for rows.Next() {
+		var bm BookmarkRecord
+		var isCue int
+		if err := rows.Scan(
+			&bm.Username, &bm.SongID, &bm.PositionMs, &bm.Comment, &bm.CreatedAt, &bm.ChangedAt,
+			&bm.Song.ID, &bm.Song.AlbumID, &bm.Song.ArtistID, &bm.Song.SourcePath, &bm.Song.CueIndex, &bm.Song.TrackNo, &bm.Song.DiscNo,
+			&bm.Song.Title, &bm.Song.Artist, &bm.Song.Album, &bm.Song.AlbumArtist, &bm.Song.Year, &bm.Song.Genre,
+			&bm.Song.DurationSec, &bm.Song.StartSec, &bm.Song.EndSec, &isCue,
+			&bm.Song.Suffix, &bm.Song.BitRate, &bm.Song.SampleRate, &bm.Song.Channels, &bm.Song.SizeBytes, &bm.Song.ContentType, &bm.Song.FileMtime, &bm.Song.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		bm.Song.IsCueTrack = isCue == 1
+		out = append(out, bm)
+	}
+	return out, rows.Err()
 }

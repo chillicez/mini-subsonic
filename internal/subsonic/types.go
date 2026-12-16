@@ -43,7 +43,7 @@ type Response struct {
 	Starred               *Starred                `xml:"starred,omitempty" json:"starred,omitempty"`
 	Starred2              *Starred2               `xml:"starred2,omitempty" json:"starred2,omitempty"`
 	InternetRadioStations *EmptyContainer         `xml:"internetRadioStations,omitempty" json:"internetRadioStations,omitempty"`
-	Bookmarks             *EmptyContainer         `xml:"bookmarks,omitempty" json:"bookmarks,omitempty"`
+	Bookmarks             *Bookmarks              `xml:"bookmarks,omitempty" json:"bookmarks,omitempty"`
 	NowPlaying            *EmptyContainer         `xml:"nowPlaying,omitempty" json:"nowPlaying,omitempty"`
 	ArtistInfo2           *EmptyContainer         `xml:"artistInfo2,omitempty" json:"artistInfo2,omitempty"`
 	AlbumInfo             *EmptyContainer         `xml:"albumInfo,omitempty" json:"albumInfo,omitempty"`
@@ -281,4 +281,17 @@ type StructuredLyrics struct {
 type LyricsLine struct {
 	Start *int64 `xml:"start,attr,omitempty" json:"start,omitempty"`
 	Value string `xml:",chardata" json:"value"`
+}
+
+type Bookmarks struct {
+	Bookmark []Bookmark `xml:"bookmark,omitempty" json:"bookmark,omitempty"`
+}
+
+type Bookmark struct {
+	Position int64  `xml:"position,attr" json:"position"`
+	Username string `xml:"username,attr" json:"username"`
+	Comment  string `xml:"comment,attr,omitempty" json:"comment,omitempty"`
+	Created  string `xml:"created,attr" json:"created"`
+	Changed  string `xml:"changed,attr" json:"changed"`
+	Entry    Child  `xml:"entry" json:"entry"`
 }

@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS albums (
 	genre             TEXT NOT NULL DEFAULT '',
 	cover_source_type TEXT NOT NULL DEFAULT 'none',
 	cover_source_path TEXT NOT NULL DEFAULT '',
+	cover_hash        TEXT NOT NULL DEFAULT '',
 	song_count        INTEGER NOT NULL DEFAULT 0,
 	duration_sec      REAL NOT NULL DEFAULT 0,
 	created_at        TEXT NOT NULL,
@@ -68,6 +69,16 @@ CREATE TABLE IF NOT EXISTS songs (
 CREATE TABLE IF NOT EXISTS meta (
 	key   TEXT PRIMARY KEY,
 	value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS bookmarks (
+	username    TEXT NOT NULL,
+	song_id     INTEGER NOT NULL REFERENCES songs(id) ON DELETE CASCADE,
+	position_ms INTEGER NOT NULL DEFAULT 0,
+	comment     TEXT NOT NULL DEFAULT '',
+	created_at  TEXT NOT NULL,
+	changed_at  TEXT NOT NULL,
+	PRIMARY KEY (username, song_id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_albums_artist_id   ON albums(artist_id);
@@ -115,6 +126,9 @@ func Open(dbPath string) (*Store, error) {
 		sqlDB.Close()
 		return nil, fmt.Errorf("migrate schema: %w", err)
 	}
+	// Idempotent column migration for existing databases created before cover_hash.
+	_, _ = sqlDB.Exec(`ALTER TABLE albums ADD COLUMN cover_hash TEXT NOT NULL DEFAULT '';`)
+	_, _ = sqlDB.Exec(`CREATE INDEX IF NOT EXISTS idx_albums_cover_hash ON albums(cover_hash);`)
 	return &Store{DB: sqlDB}, nil
 }
 

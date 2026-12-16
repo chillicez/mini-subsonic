@@ -268,13 +268,9 @@ func (s *Server) handleSearch3(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if len(missingIDs) > 0 {
-		if types, err := s.store.LookupAlbumCoverTypes(missingIDs); err == nil {
-			for id, ct := range types {
-				if ct != "" && ct != "none" {
-					albumCoverCache[id] = fmt.Sprintf("al-%d", id)
-				} else {
-					albumCoverCache[id] = ""
-				}
+		if cids, err := s.store.LookupAlbumCoverIDs(missingIDs); err == nil {
+			for id, cid := range cids {
+				albumCoverCache[id] = cid
 			}
 		}
 	}
@@ -295,6 +291,9 @@ func formatSongID(id int64) string   { return strconv.FormatInt(id, 10) }
 func albumCoverID(a db.AlbumRecord) string {
 	if a.CoverSourceType == "" || a.CoverSourceType == "none" {
 		return ""
+	}
+	if a.CoverHash != "" {
+		return "cv-" + a.CoverHash
 	}
 	return fmt.Sprintf("al-%d", a.ID)
 }
@@ -690,11 +689,9 @@ func (s *Server) songsToChildren(r *http.Request, songs []db.SongRecord) []Child
 		}
 	}
 	coverMap := make(map[int64]string, len(ids))
-	if types, err := s.store.LookupAlbumCoverTypes(ids); err == nil {
-		for id, ct := range types {
-			if ct != "" && ct != "none" {
-				coverMap[id] = fmt.Sprintf("al-%d", id)
-			}
+	if cids, err := s.store.LookupAlbumCoverIDs(ids); err == nil {
+		for id, cid := range cids {
+			coverMap[id] = cid
 		}
 	}
 	whitelisted := s.isWhitelisted(r)
@@ -761,9 +758,82 @@ func (s *Server) handleGetInternetRadioStations(w http.ResponseWriter, r *http.R
 }
 
 func (s *Server) handleGetBookmarks(w http.ResponseWriter, r *http.Request) {
+	user := strings.TrimSpace(r.FormValue("u"))
+	bms, err := s.store.ListBookmarks(user)
+	if err != nil {
+		s.writeResponse(w, r, errResponse(0, err.Error()))
+		return
+	}
+
+	var albumIDs []int64
+	seen := make(map[int64]bool)
+	for _, bm := range bms {
+		if !seen[bm.Song.AlbumID] {
+			seen[bm.Song.AlbumID] = true
+			albumIDs = append(albumIDs, bm.Song.AlbumID)
+		}
+	}
+	coverMap, _ := s.store.LookupAlbumCoverIDs(albumIDs)
+	whitelisted := s.isWhitelisted(r)
+
+	out := make([]Bookmark, 0, len(bms))
+	for _, bm := range bms {
+		out = append(out, Bookmark{
+			Position: bm.PositionMs,
+			Username: bm.Username,
+			Comment:  bm.Comment,
+			Created:  bm.CreatedAt,
+			Changed:  bm.ChangedAt,
+			Entry:    s.toChild(bm.Song, coverMap[bm.Song.AlbumID], whitelisted),
+		})
+	}
 	resp := okResponse()
-	resp.Bookmarks = &EmptyContainer{}
+	resp.Bookmarks = &Bookmarks{Bookmark: out}
 	s.writeResponse(w, r, resp)
+}
+
+func (s *Server) handleCreateBookmark(w http.ResponseWriter, r *http.Request) {
+	user := strings.TrimSpace(r.FormValue("u"))
+	id, ok := parseIDParam(r.FormValue("id"))
+	if !ok {
+		s.writeResponse(w, r, errResponse(10, "Missing or invalid parameter 'id'"))
+		return
+	}
+	posRaw := strings.TrimSpace(r.FormValue("position"))
+	pos, err := strconv.ParseInt(posRaw, 10, 64)
+	if err != nil || pos < 0 {
+		s.writeResponse(w, r, errResponse(10, "Missing or invalid parameter 'position'"))
+		return
+	}
+	song, err := s.store.GetSongByID(id)
+	if err != nil {
+		s.writeResponse(w, r, errResponse(0, err.Error()))
+		return
+	}
+	if song == nil {
+		s.writeResponse(w, r, errResponse(70, "Song not found"))
+		return
+	}
+	comment := strings.TrimSpace(r.FormValue("comment"))
+	if err := s.store.UpsertBookmark(user, song.ID, pos, comment); err != nil {
+		s.writeResponse(w, r, errResponse(0, err.Error()))
+		return
+	}
+	s.writeResponse(w, r, okResponse())
+}
+
+func (s *Server) handleDeleteBookmark(w http.ResponseWriter, r *http.Request) {
+	user := strings.TrimSpace(r.FormValue("u"))
+	id, ok := parseIDParam(r.FormValue("id"))
+	if !ok {
+		s.writeResponse(w, r, errResponse(10, "Missing or invalid parameter 'id'"))
+		return
+	}
+	if err := s.store.DeleteBookmark(user, id); err != nil {
+		s.writeResponse(w, r, errResponse(0, err.Error()))
+		return
+	}
+	s.writeResponse(w, r, okResponse())
 }
 
 func (s *Server) handleGetNowPlaying(w http.ResponseWriter, r *http.Request) {

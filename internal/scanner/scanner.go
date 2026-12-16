@@ -19,7 +19,7 @@ import (
 
 // Bump scanSchemaVersion when track-building logic changes so existing libraries are re-probed once.
 const (
-	scanSchemaVersion   = "4"
+	scanSchemaVersion   = "6"
 	metaScanFingerprint = "scan_fingerprint"
 	maxProbeWorkers     = 4
 )
@@ -507,6 +507,7 @@ func writeDirResult(store *db.Store, res dirResult, seen map[int64]struct{}) (in
 			Genre:           pickAlbumGenre(group),
 			CoverSourceType: coverType,
 			CoverSourcePath: coverPath,
+			CoverHash:       ComputeCoverHash(coverPath),
 		})
 		if err != nil {
 			return 0, err
@@ -551,22 +552,72 @@ func writeDirResult(store *db.Store, res dirResult, seen map[int64]struct{}) (in
 	return upserted, nil
 }
 
-func cueSheetToPendingSongs(base db.SongRecord, sheet *CueSheet, p *ProbeResult, containerAlbum, containerArtist, containerAlbumArtist string, containerYear int, containerGenre string) []pendingSong {
-	albTitle := firstNonEmpty(sheet.Title, containerAlbum)
-	albArtist := firstNonEmpty(sheet.Performer, containerAlbumArtist, containerArtist)
-	year := sheet.Year
-	if year == 0 {
+func cueSheetToPendingSongs(
+	base db.SongRecord,
+	sheet *CueSheet,
+	p *ProbeResult,
+	dirName, rawContainerAlbum, rawContainerArtist, containerAlbumArtist string,
+	containerYear int,
+	containerGenre string,
+	containerDisc int,
+	preferContainerTags bool,
+) []pendingSong {
+	var (
+		albTitle  string
+		albArtist string
+		year      int
+		genre     string
+		discNo    int
+	)
+	if preferContainerTags {
+		// Embedded CUE in lossless container: container tags take priority over CUE sheet metadata.
+		albTitle = firstNonEmpty(rawContainerAlbum, sheet.Title, dirName)
+		albArtist = firstNonEmpty(containerAlbumArtist, rawContainerArtist, sheet.Performer, "Unknown Artist")
 		year = containerYear
+		if year == 0 {
+			year = sheet.Year
+		}
+		genre = firstNonEmpty(containerGenre, sheet.Genre)
+		discNo = containerDisc
+		if discNo == 0 {
+			discNo = sheet.DiscNo
+		}
+	} else {
+		// External CUE (untagged lossless / long lossy mix): CUE sheet metadata takes priority.
+		albTitle = firstNonEmpty(sheet.Title, rawContainerAlbum, dirName)
+		albArtist = firstNonEmpty(sheet.Performer, containerAlbumArtist, rawContainerArtist, "Unknown Artist")
+		year = sheet.Year
+		if year == 0 {
+			year = containerYear
+		}
+		genre = firstNonEmpty(sheet.Genre, containerGenre)
+		discNo = sheet.DiscNo
+		if discNo == 0 {
+			discNo = containerDisc
+		}
 	}
-	genre := firstNonEmpty(sheet.Genre, containerGenre)
+	if discNo <= 0 {
+		discNo = 1
+	}
 
 	out := make([]pendingSong, 0, len(sheet.Tracks))
 	for _, tr := range sheet.Tracks {
 		rec := base
 		rec.CueIndex = tr.TrackNo
 		rec.TrackNo = tr.TrackNo
-		rec.Title = tr.Title
-		rec.Artist = firstNonEmpty(tr.Performer, albArtist)
+		rec.DiscNo = discNo
+		if preferContainerTags {
+			trackTagTitle := p.Tag(fmt.Sprintf("cue_track%02d_title", tr.TrackNo))
+			trackTagArtist := p.Tag(
+				fmt.Sprintf("cue_track%02d_artist", tr.TrackNo),
+				fmt.Sprintf("cue_track%02d_performer", tr.TrackNo),
+			)
+			rec.Title = firstNonEmpty(trackTagTitle, tr.Title)
+			rec.Artist = firstNonEmpty(trackTagArtist, tr.Performer, albArtist)
+		} else {
+			rec.Title = tr.Title
+			rec.Artist = firstNonEmpty(tr.Performer, albArtist)
+		}
 		rec.Album = albTitle
 		rec.AlbumArtist = albArtist
 		rec.Year = year
@@ -581,17 +632,15 @@ func cueSheetToPendingSongs(base db.SongRecord, sheet *CueSheet, p *ProbeResult,
 }
 
 func buildPendingSongs(fpath string, mtime, fileSize int64, p *ProbeResult, opts ScanOptions) []pendingSong {
-	containerAlbum := p.Tag("album")
-	if containerAlbum == "" {
-		containerAlbum = filepath.Base(filepath.Dir(fpath))
-	}
-	containerArtist := p.Tag("artist", "performer")
-	if containerArtist == "" {
-		containerArtist = "Unknown Artist"
-	}
-	containerAlbumArtist := p.Tag("album_artist", "albumartist")
+	dirName := filepath.Base(filepath.Dir(fpath))
+	rawContainerAlbum := p.Tag("album")
+	containerAlbum := firstNonEmpty(rawContainerAlbum, dirName)
+	rawContainerArtist := p.Tag("artist", "performer")
+	containerArtist := firstNonEmpty(rawContainerArtist, "Unknown Artist")
+	containerAlbumArtist := p.Tag("album_artist", "albumartist", "album artist")
 	containerYear := parseYear(p.Tag("date", "year", "tyer", "tdrc"))
 	containerGenre := p.Tag("genre")
+	containerDisc := parseSlashInt(p.Tag("disc", "discnumber"), 0)
 
 	base := db.SongRecord{
 		SourcePath:  fpath,
@@ -606,13 +655,14 @@ func buildPendingSongs(fpath string, mtime, fileSize int64, p *ProbeResult, opts
 	}
 
 	// 1. Embedded CUE (only for configured lossless formats). If valid, ignore any external .cue.
+	//    Container tags take priority over embedded CUE metadata.
 	if opts.EmbeddedCueFormats[p.Suffix] {
 		if cueRaw := p.Tag("cuesheet"); cueRaw != "" {
 			sheet, err := ParseEmbeddedCue(cueRaw, p.DurationSec)
 			if err != nil {
 				slog.Error("embedded CUE parse error", "path", fpath, "err", err)
 			} else {
-				return cueSheetToPendingSongs(base, sheet, p, containerAlbum, containerArtist, containerAlbumArtist, containerYear, containerGenre)
+				return cueSheetToPendingSongs(base, sheet, p, dirName, rawContainerAlbum, rawContainerArtist, containerAlbumArtist, containerYear, containerGenre, containerDisc, true)
 			}
 		}
 	}
@@ -627,7 +677,7 @@ func buildPendingSongs(fpath string, mtime, fileSize int64, p *ProbeResult, opts
 					"cue_path", cueFile,
 					"tracks", len(sheet.Tracks),
 				)
-				return cueSheetToPendingSongs(base, sheet, p, containerAlbum, containerArtist, containerAlbumArtist, containerYear, containerGenre)
+				return cueSheetToPendingSongs(base, sheet, p, dirName, rawContainerAlbum, rawContainerArtist, containerAlbumArtist, containerYear, containerGenre, containerDisc, false)
 			}
 		}
 		slog.Warn("scan skipped untagged lossless file without embedded or matching external CUE",
@@ -647,7 +697,7 @@ func buildPendingSongs(fpath string, mtime, fileSize int64, p *ProbeResult, opts
 				"duration_sec", int(p.DurationSec),
 				"tracks", len(sheet.Tracks),
 			)
-			return cueSheetToPendingSongs(base, sheet, p, containerAlbum, containerArtist, containerAlbumArtist, containerYear, containerGenre)
+			return cueSheetToPendingSongs(base, sheet, p, dirName, rawContainerAlbum, rawContainerArtist, containerAlbumArtist, containerYear, containerGenre, containerDisc, false)
 		}
 	}
 
@@ -729,5 +779,5 @@ func isLosslessProbe(p *ProbeResult) bool {
 }
 
 func hasCoreTags(p *ProbeResult) bool {
-	return p.Tag("title", "artist", "performer", "album", "album_artist", "albumartist") != ""
+	return p.Tag("title", "artist", "performer", "album", "album_artist", "albumartist", "album artist") != ""
 }

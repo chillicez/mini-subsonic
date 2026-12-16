@@ -30,6 +30,7 @@ type CueSheet struct {
 	Performer string
 	Year      int
 	Genre     string
+	DiscNo    int
 	Tracks    []CueTrack
 }
 
@@ -70,6 +71,10 @@ func ParseEmbeddedCue(raw string, totalDurationSec float64) (*CueSheet, error) {
 				g := unquoteCueValue(strings.TrimSpace(rest[6:]))
 				if g != "" && sheet.Genre == "" {
 					sheet.Genre = g
+				}
+			} else if strings.HasPrefix(upperRest, "DISCNUMBER ") {
+				if d := parseSlashInt(unquoteCueValue(strings.TrimSpace(rest[11:])), 0); d > 0 && sheet.DiscNo == 0 {
+					sheet.DiscNo = d
 				}
 			}
 
