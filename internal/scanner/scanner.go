@@ -19,7 +19,7 @@ import (
 
 // Bump scanSchemaVersion when track-building logic changes so existing libraries are re-probed once.
 const (
-	scanSchemaVersion   = "3"
+	scanSchemaVersion   = "4"
 	metaScanFingerprint = "scan_fingerprint"
 	maxProbeWorkers     = 4
 )
@@ -427,7 +427,8 @@ func probeDir(ctx context.Context, job dirJob, opts ScanOptions) dirResult {
 		}
 		if strings.EqualFold(filepath.Ext(f.path), ".tak") {
 			if codec, ok := detectTakCodecType(f.path); ok && codec == 0 {
-				slog.Warn("scan detected TAK 1.x legacy file (unsupported by FFmpeg decoder)", "path", f.path, "tak_codec_type", codec)
+				slog.Warn("scan skipped TAK 1.x legacy file (unsupported by FFmpeg decoder)", "path", f.path, "tak_codec_type", codec)
+				continue
 			}
 		}
 

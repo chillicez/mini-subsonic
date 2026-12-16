@@ -260,3 +260,21 @@ func TestLongLossyMixCueSplitting(t *testing.T) {
 		t.Fatalf("short lossy (<=30m): got %+v", gotShort)
 	}
 }
+
+func TestDetectTakCodecType(t *testing.T) {
+	dir := t.TempDir()
+
+	// TAK 1.x: magic "tBaK", blockType=1, codec=0
+	tak1 := filepath.Join(dir, "legacy.tak")
+	_ = os.WriteFile(tak1, []byte{'t', 'B', 'a', 'K', 0x01, 0x0d, 0x00, 0x00, 0x00, 0x00}, 0o644)
+	if codec, ok := detectTakCodecType(tak1); !ok || codec != 0 {
+		t.Fatalf("TAK 1.x: got codec=%d ok=%v, want codec=0 ok=true", codec, ok)
+	}
+
+	// TAK 2.x: magic "tBaK", blockType=1, codec=2
+	tak2 := filepath.Join(dir, "modern.tak")
+	_ = os.WriteFile(tak2, []byte{'t', 'B', 'a', 'K', 0x01, 0x0d, 0x00, 0x00, 0x02, 0x00}, 0o644)
+	if codec, ok := detectTakCodecType(tak2); !ok || codec != 2 {
+		t.Fatalf("TAK 2.x: got codec=%d ok=%v, want codec=2 ok=true", codec, ok)
+	}
+}

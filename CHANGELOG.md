@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.4 (2026-12-16)
+
+### 中文
+- **TAK 1.x 旧编码跳过入库**：扫描器检测到 TAK 1.x（`codec == 0`，FFmpeg 无法解码）时，仅在扫描日志中输出 `WARN`，不再写入数据库；升级 `scanSchemaVersion` 为 `4`，下次扫描自动清理历史已入库的 TAK 1.x 记录。
+- **双语文档完善**：`README.md` 补充更详细的中英文配置参数表格说明。
+
+### English
+- **Skip Legacy TAK 1.x Files**: Scanner now skips TAK 1.x (`codec == 0`, unsupported by FFmpeg) without indexing into `library.db`, logging a `WARN` entry instead; bumped `scanSchemaVersion` to `4` to prune any previously indexed TAK 1.x rows automatically.
+- **Bilingual Configuration Docs**: Expanded `README.md` with detailed Chinese and English environment-variable reference tables.
+
+---
+
 ## v0.3 (2026-12-16)
 
 ### 中文
