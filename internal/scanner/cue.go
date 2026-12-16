@@ -10,6 +10,9 @@ import (
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
+
+	"golang.org/x/text/encoding/japanese"
+	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
 type CueTrack struct {
@@ -178,20 +181,98 @@ func parseCueTimestamp(ts string) (float64, error) {
 	return float64(mm*60+ss) + float64(ff)/75.0, nil
 }
 
-// decodeCueText decodes UTF-8 (with or without BOM) and UTF-16 LE/BE (with BOM) CUE files.
-func decodeCueText(data []byte) (string, bool) {
+// decodeCueText detects and decodes CUE file bytes into UTF-8 without modifying the source file:
+//  1. UTF-8 / UTF-16 LE & BE (with or without BOM) -> decoded directly.
+//  2. Non-UTF-8 bytes (which would render as mojibake) -> tries Shift-JIS and GB18030 (GB2312/GBK),
+//     picks the higher-scoring decoded text, and returns transcoded=true.
+func decodeCueText(data []byte) (text string, encoding string, transcoded bool) {
+	// 1. Explicit BOM checks
+	if len(data) >= 3 && data[0] == 0xef && data[1] == 0xbb && data[2] == 0xbf {
+		body := data[3:]
+		if utf8.Valid(body) {
+			return string(body), "utf-8-bom", false
+		}
+		data = body
+	}
 	if len(data) >= 2 {
 		if data[0] == 0xff && data[1] == 0xfe {
-			return decodeUTF16(data[2:], binary.LittleEndian), true
+			return decodeUTF16(data[2:], binary.LittleEndian), "utf-16le-bom", false
 		}
 		if data[0] == 0xfe && data[1] == 0xff {
-			return decodeUTF16(data[2:], binary.BigEndian), true
+			return decodeUTF16(data[2:], binary.BigEndian), "utf-16be-bom", false
 		}
 	}
-	if len(data) >= 3 && data[0] == 0xef && data[1] == 0xbb && data[2] == 0xbf {
-		data = data[3:]
+
+	// 2. BOM-less UTF-16 LE / BE heuristic (CUE files contain abundant ASCII keywords like TRACK/TITLE/INDEX)
+	if len(data) >= 8 && len(data)%2 == 0 {
+		sample := data
+		if len(sample) > 512 {
+			sample = sample[:512]
+		}
+		pairs := len(sample) / 2
+		evenZeros, oddZeros := 0, 0
+		for i := 0; i < len(sample); i += 2 {
+			if sample[i] == 0 {
+				evenZeros++
+			}
+			if sample[i+1] == 0 {
+				oddZeros++
+			}
+		}
+		if oddZeros > pairs/3 && evenZeros == 0 {
+			return decodeUTF16(data, binary.LittleEndian), "utf-16le", false
+		}
+		if evenZeros > pairs/3 && oddZeros == 0 {
+			return decodeUTF16(data, binary.BigEndian), "utf-16be", false
+		}
 	}
-	return string(data), utf8.Valid(data)
+
+	// 3. Valid UTF-8 without BOM
+	if utf8.Valid(data) {
+		return string(data), "utf-8", false
+	}
+
+	// 4. Not valid UTF-8 (would display as garbled): try Shift-JIS vs GB18030 (GB2312/GBK)
+	sjisBytes, sjisErr := japanese.ShiftJIS.NewDecoder().Bytes(data)
+	gbBytes, gbErr := simplifiedchinese.GB18030.NewDecoder().Bytes(data)
+
+	sjisText := string(sjisBytes)
+	gbText := string(gbBytes)
+	sjisScore := scoreDecodedCue(sjisText, sjisErr)
+	gbScore := scoreDecodedCue(gbText, gbErr)
+
+	if gbScore > sjisScore {
+		return gbText, "gb18030", true
+	}
+	return sjisText, "shift_jis", true
+}
+
+func scoreDecodedCue(s string, decErr error) int {
+	score := 0
+	if decErr != nil {
+		score -= 200
+	}
+	for _, r := range s {
+		switch {
+		case r == '\uFFFD':
+			score -= 100
+		case (r < 0x20 && r != '\t' && r != '\r' && r != '\n') || (r >= 0x7f && r <= 0x9f):
+			score -= 50
+		case (r >= 0x3040 && r <= 0x309F) || (r >= 0x30A0 && r <= 0x30FF):
+			// Japanese Hiragana & full-width Katakana: strong Shift-JIS indicator
+			score += 10
+		case r >= 0x4E00 && r <= 0x9FFF:
+			// CJK Unified Ideographs
+			score += 3
+		case (r >= 0x3000 && r <= 0x303F) || (r >= 0xFF01 && r <= 0xFF5E):
+			// CJK punctuation & full-width ASCII
+			score += 2
+		case r >= 0xFF65 && r <= 0xFF9F:
+			// Half-width Katakana: frequent artifact when GBK/GB2312 bytes are misread as Shift-JIS
+			score -= 2
+		}
+	}
+	return score
 }
 
 func decodeUTF16(b []byte, order binary.ByteOrder) string {
@@ -235,9 +316,9 @@ func ParseExternalCueForFile(cuePath, targetAudioFilename string, totalDurationS
 	if err != nil {
 		return nil, false, err
 	}
-	raw, validUTF8 := decodeCueText(data)
-	if !validUTF8 {
-		slog.Warn("external CUE is not valid UTF-8", "cue_path", cuePath)
+	raw, encName, transcoded := decodeCueText(data)
+	if transcoded {
+		slog.Info("external CUE auto-transcoded to UTF-8 in memory", "cue_path", cuePath, "detected_encoding", encName)
 	}
 
 	norm := strings.ReplaceAll(strings.ReplaceAll(raw, "\r\n", "\n"), "\r", "\n")

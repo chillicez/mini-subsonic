@@ -2,7 +2,10 @@ module mini-subsonic
 
 go 1.26.8
 
-require modernc.org/sqlite v1.64.0
+require (
+	golang.org/x/text v0.45.0
+	modernc.org/sqlite v1.64.0
+)
 
 require (
 	github.com/dustin/go-humanize v1.1.0 // indirect

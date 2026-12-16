@@ -19,6 +19,9 @@ embedded_cue_formats = "tak,flac,wv"
 # Fallback to external .cue ONLY for untagged lossless files without embedded CUE (default false).
 # Lookup order: <stem>.cue -> <filename>.cue, verifying FILE target matches the audio filename.
 read_external_cue = false
+# For lossy files longer than X minutes (e.g. DJ mixes), search for a matching single-FILE multi-track .cue
+# (<stem>.cue -> <filename>.cue) and split tracks instead of indexing one long file (0 disables, default 30).
+lossy_cue_min_minutes = 30
 
 [storage]
 # Keep SQLite and caches on WSL native ext4 filesystem for performance & WAL safety

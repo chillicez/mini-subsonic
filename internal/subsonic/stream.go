@@ -47,13 +47,23 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	whitelisted := s.isWhitelisted(r)
 	if !whitelisted {
 		policyHit := s.shouldTranscodeSong(*song)
-		if reqFormat == "" && maxBitRate == 0 && policyHit {
-			reqFormat = s.cfg.TranscodeFormat
-			maxBitRate = s.cfg.TranscodeBitRate
+		if reqFormat == "" && maxBitRate == 0 {
+			if policyHit {
+				reqFormat = s.cfg.TranscodeFormat
+				maxBitRate = s.cfg.TranscodeBitRate
+			} else if song.IsCueTrack && !isLosslessSong(*song) {
+				// Lossy CUE mix under lossless-only mode: slice as MP3 preserving source bitrate.
+				reqFormat = "mp3"
+				maxBitRate = song.BitRate
+			}
 		}
 	} else if (song.IsCueTrack || strings.EqualFold(song.Suffix, "tak")) && reqFormat == "" && maxBitRate == 0 {
-		// Local network whitelist: slice/decode TAK & CUE tracks as lossless FLAC.
-		reqFormat = "flac"
+		if isLosslessSong(*song) {
+			reqFormat = "flac"
+		} else {
+			reqFormat = "mp3"
+			maxBitRate = song.BitRate
+		}
 	}
 
 	needsSliceOrTranscode := song.IsCueTrack ||

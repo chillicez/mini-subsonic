@@ -27,6 +27,7 @@ type Config struct {
 	ScanInterval       string
 	EmbeddedCueFormats string
 	ReadExternalCue    bool
+	LossyCueMinMinutes int
 	DBPath             string
 	CoverCacheDir      string
 	TranscodeCacheDir  string
@@ -50,6 +51,7 @@ func Default() Config {
 		ScanInterval:       "6h",
 		EmbeddedCueFormats: "tak,flac,wv",
 		ReadExternalCue:    false,
+		LossyCueMinMinutes: 30,
 		DBPath:             filepath.Join(base, "data", "library.db"),
 		CoverCacheDir:      filepath.Join(base, "cache", "covers"),
 		TranscodeCacheDir:  filepath.Join(base, "cache", "transcode"),
@@ -120,6 +122,10 @@ func Load(path string) (Config, error) {
 					cfg.EmbeddedCueFormats = val
 				case "media.read_external_cue":
 					cfg.ReadExternalCue = parseBool(val)
+				case "media.lossy_cue_min_minutes":
+					if n, err := strconv.Atoi(val); err == nil && n >= 0 {
+						cfg.LossyCueMinMinutes = n
+					}
 				case "storage.db_path":
 					if val != "" {
 						cfg.DBPath = val
@@ -190,6 +196,11 @@ func applyEnv(cfg *Config) {
 	}
 	if v, ok := os.LookupEnv("MINI_SUBSONIC_READ_EXTERNAL_CUE"); ok {
 		cfg.ReadExternalCue = parseBool(v)
+	}
+	if v, ok := os.LookupEnv("MINI_SUBSONIC_LOSSY_CUE_MIN_MINUTES"); ok {
+		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n >= 0 {
+			cfg.LossyCueMinMinutes = n
+		}
 	}
 	if v := strings.TrimSpace(os.Getenv("MINI_SUBSONIC_DB_PATH")); v != "" {
 		cfg.DBPath = v

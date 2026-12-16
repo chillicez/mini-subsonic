@@ -345,21 +345,27 @@ func (s *Server) toChild(sg db.SongRecord, coverID string, whitelisted bool) Chi
 		ChannelCount: sg.Channels,
 	}
 	if whitelisted {
-		// Whitelisted local networks receive direct play; TAK/CUE still slice to lossless FLAC.
+		// Whitelisted local networks receive direct play; CUE/TAK slice to lossless FLAC (or MP3 for lossy mixes).
 		if sg.IsCueTrack || strings.EqualFold(sg.Suffix, "tak") {
-			c.TranscodedSuffix = "flac"
-			c.TranscodedContentType = "audio/flac"
+			if isLosslessSong(sg) {
+				c.TranscodedSuffix = "flac"
+				c.TranscodedContentType = "audio/flac"
+			} else {
+				c.TranscodedSuffix = "mp3"
+				c.TranscodedContentType = "audio/mpeg"
+			}
 		}
 	} else if s.shouldTranscodeSong(sg) {
 		c.TranscodedSuffix, c.TranscodedContentType = targetTranscodeType(s.cfg.TranscodeFormat)
+	} else if sg.IsCueTrack {
+		// Lossy CUE mix under lossless-only transcode mode: slice as MP3.
+		c.TranscodedSuffix = "mp3"
+		c.TranscodedContentType = "audio/mpeg"
 	}
 	return c
 }
 
 func isLosslessSong(sg db.SongRecord) bool {
-	if sg.IsCueTrack {
-		return true
-	}
 	switch strings.ToLower(sg.Suffix) {
 	case "flac", "tak", "wav", "ape", "wv", "alac", "tta":
 		return true

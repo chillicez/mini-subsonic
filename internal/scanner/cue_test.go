@@ -1,10 +1,16 @@
 package scanner
 
 import (
+	"encoding/binary"
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"unicode/utf16"
+
+	"golang.org/x/text/encoding/japanese"
+	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
 func TestParseEmbeddedCue(t *testing.T) {
@@ -187,5 +193,70 @@ func TestExternalCueLookupRules(t *testing.T) {
 	})
 	if len(got6) != 2 || got6[0].rec.Title != "FromEmbedded" {
 		t.Fatalf("Case 6 (embedded wins over external CUE): got %+v", got6)
+	}
+}
+
+func TestDecodeCueTextEncodings(t *testing.T) {
+	jpCue := "TITLE \"英雄伝説IV「朱紅い雫」\"\r\nPERFORMER \"Falcom Sound Team jdk\"\r\nFILE \"CDImage.tak\" WAVE\r\n  TRACK 01 AUDIO\r\n    TITLE \"旅立ちの朝\"\r\n    INDEX 01 00:00:00\r\n"
+	cnCue := "TITLE \"经典中文专辑\"\r\nPERFORMER \"测试歌手\"\r\nFILE \"CDImage.flac\" WAVE\r\n  TRACK 01 AUDIO\r\n    TITLE \"晴天和微风\"\r\n    INDEX 01 00:00:00\r\n"
+
+	// 1. UTF-8 without BOM
+	txt, enc, tr := decodeCueText([]byte(jpCue))
+	if enc != "utf-8" || tr || !strings.Contains(txt, "旅立ちの朝") {
+		t.Fatalf("UTF-8: enc=%s tr=%v", enc, tr)
+	}
+
+	// 2. UTF-16LE without BOM
+	u16 := utf16.Encode([]rune(jpCue))
+	u16Bytes := make([]byte, len(u16)*2)
+	for i, v := range u16 {
+		binary.LittleEndian.PutUint16(u16Bytes[2*i:], v)
+	}
+	txt, enc, tr = decodeCueText(u16Bytes)
+	if enc != "utf-16le" || tr || !strings.Contains(txt, "旅立ちの朝") {
+		t.Fatalf("UTF-16LE no BOM: enc=%s tr=%v", enc, tr)
+	}
+
+	// 3. Shift-JIS
+	sjisBytes, err := japanese.ShiftJIS.NewEncoder().Bytes([]byte(jpCue))
+	if err != nil {
+		t.Fatalf("encode sjis: %v", err)
+	}
+	txt, enc, tr = decodeCueText(sjisBytes)
+	if enc != "shift_jis" || !tr || !strings.Contains(txt, "旅立ちの朝") {
+		t.Fatalf("Shift-JIS: enc=%s tr=%v txt=%s", enc, tr, txt)
+	}
+
+	// 4. GB18030 / GB2312
+	gbBytes, err := simplifiedchinese.GB18030.NewEncoder().Bytes([]byte(cnCue))
+	if err != nil {
+		t.Fatalf("encode gb18030: %v", err)
+	}
+	txt, enc, tr = decodeCueText(gbBytes)
+	if enc != "gb18030" || !tr || !strings.Contains(txt, "晴天和微风") {
+		t.Fatalf("GB18030: enc=%s tr=%v txt=%s", enc, tr, txt)
+	}
+}
+
+func TestLongLossyMixCueSplitting(t *testing.T) {
+	dir := t.TempDir()
+	mp3Path := filepath.Join(dir, "mix.mp3")
+	cueBody := "TITLE \"Urban Mix\"\r\nPERFORMER \"DJ Test\"\r\nFILE \"mix.mp3\" MP3\r\n" +
+		"  TRACK 01 AUDIO\r\n    TITLE \"Intro\"\r\n    INDEX 01 00:00:00\r\n" +
+		"  TRACK 02 AUDIO\r\n    TITLE \"Drop\"\r\n    INDEX 01 15:00:00\r\n"
+	_ = os.WriteFile(filepath.Join(dir, "mix.mp3.cue"), []byte(cueBody), 0o644)
+
+	// > 30 min -> splits into 2 CUE tracks
+	longMix := &ProbeResult{Path: mp3Path, Suffix: "mp3", AudioCodec: "mp3", DurationSec: 3600, Tags: map[string]string{"title": "Full Mix"}}
+	got := buildPendingSongs(mp3Path, 1, 100, longMix, ScanOptions{LossyCueMinMinutes: 30})
+	if len(got) != 2 || !got[0].rec.IsCueTrack || got[0].rec.Title != "Intro" || got[1].rec.Title != "Drop" {
+		t.Fatalf("long lossy mix (>30m): got %+v", got)
+	}
+
+	// <= 30 min -> stays 1 normal track
+	shortMix := &ProbeResult{Path: mp3Path, Suffix: "mp3", AudioCodec: "mp3", DurationSec: 1200, Tags: map[string]string{"title": "Short"}}
+	gotShort := buildPendingSongs(mp3Path, 1, 100, shortMix, ScanOptions{LossyCueMinMinutes: 30})
+	if len(gotShort) != 1 || gotShort[0].rec.IsCueTrack {
+		t.Fatalf("short lossy (<=30m): got %+v", gotShort)
 	}
 }

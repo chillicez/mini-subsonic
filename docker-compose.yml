@@ -27,6 +27,8 @@ services:
       MINI_SUBSONIC_EMBEDDED_CUE_FORMATS: "tak,flac,wv"
       # 是否允许在无损文件既无内嵌 CUE 又无标签时，按 <去扩展名>.cue -> <含扩展名>.cue 顺序匹配外部 CUE（默认 false）
       MINI_SUBSONIC_READ_EXTERNAL_CUE: "false"
+      # 时长大于 X 分钟的有损文件自动匹配同目录多曲目 CUE 拆轨（0 为关闭，默认 30）
+      MINI_SUBSONIC_LOSSY_CUE_MIN_MINUTES: 30
       MINI_SUBSONIC_DB_PATH: /data/library.db
       MINI_SUBSONIC_COVER_CACHE_DIR: /cache/covers
       MINI_SUBSONIC_TRANSCODE_CACHE_DIR: /cache/transcode

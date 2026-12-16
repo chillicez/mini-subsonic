@@ -50,6 +50,7 @@ var loggedExcludedExts = map[string]bool{
 type ScanOptions struct {
 	EmbeddedCueFormats map[string]bool
 	ReadExternalCue    bool
+	LossyCueMinMinutes int
 }
 
 type ScanSummary struct {
@@ -125,7 +126,7 @@ func scanFingerprint(opts ScanOptions) string {
 		formats = append(formats, f)
 	}
 	sort.Strings(formats)
-	return "v" + scanSchemaVersion + "|cue=" + strings.Join(formats, ",") + "|extcue=" + strconv.FormatBool(opts.ReadExternalCue)
+	return "v" + scanSchemaVersion + "|cue=" + strings.Join(formats, ",") + "|extcue=" + strconv.FormatBool(opts.ReadExternalCue) + "|lossycue=" + strconv.Itoa(opts.LossyCueMinMinutes)
 }
 
 // FullScan scans the media library into SQLite.
@@ -635,6 +636,19 @@ func buildPendingSongs(fpath string, mtime, fileSize int64, p *ProbeResult, opts
 		)
 		return nil
 	}
+	// 3. Long lossy mix (> X minutes): automatically look for a matching single-FILE multi-track CUE.
+	if !isLosslessProbe(p) && opts.LossyCueMinMinutes > 0 && p.DurationSec > float64(opts.LossyCueMinMinutes)*60 {
+		if cueFile, sheet, ok := findMatchingExternalCue(fpath, p.DurationSec); ok && len(sheet.Tracks) > 1 {
+			slog.Info("scan matched external CUE for long lossy mix",
+				"path", fpath,
+				"cue_path", cueFile,
+				"duration_sec", int(p.DurationSec),
+				"tracks", len(sheet.Tracks),
+			)
+			return cueSheetToPendingSongs(base, sheet, p, containerAlbum, containerArtist, containerAlbumArtist, containerYear, containerGenre)
+		}
+	}
+
 	// Skip lossy files that have no title tag.
 	if !isLosslessProbe(p) && p.Tag("title") == "" {
 		slog.Warn("scan skipped lossy file without title tag", "path", fpath, "suffix", p.Suffix, "codec", p.AudioCodec)

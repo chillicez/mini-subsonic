@@ -52,6 +52,7 @@ func runServe(args []string) {
 	scanInterval := fs.String("scan-interval", "", "Override periodic scan interval (e.g. 6h, 30m, 0 to disable)")
 	embeddedCue := fs.String("embedded-cue-formats", "", "Comma-separated lossless formats to check for embedded CUE")
 	readExtCue := fs.Bool("read-external-cue", false, "Look up external .cue for untagged lossless files without embedded CUE")
+	lossyCueMin := fs.Int("lossy-cue-min-minutes", -1, "Split lossy mixes longer than X minutes using matching external .cue (0 disables)")
 	username := fs.String("username", "", "Override auth username")
 	password := fs.String("password", "", "Override auth password")
 	transcodeMode := fs.String("transcode-mode", "", "Override transcode mode (lossless|all|none)")
@@ -92,6 +93,9 @@ func runServe(args []string) {
 	if readExtCueSet {
 		cfg.ReadExternalCue = *readExtCue
 	}
+	if *lossyCueMin >= 0 {
+		cfg.LossyCueMinMinutes = *lossyCueMin
+	}
 	if *username != "" {
 		cfg.Username = *username
 	}
@@ -129,6 +133,7 @@ func runServe(args []string) {
 	scanOpts := scanner.ScanOptions{
 		EmbeddedCueFormats: config.ParseEmbeddedCueFormats(cfg.EmbeddedCueFormats),
 		ReadExternalCue:    cfg.ReadExternalCue,
+		LossyCueMinMinutes: cfg.LossyCueMinMinutes,
 	}
 	scanMgr := scanner.NewManager(store, cfg.MediaRoot, scanOpts)
 	srv, err := subsonic.NewServer(cfg, store, scanMgr)
@@ -183,6 +188,7 @@ func runServe(args []string) {
 		"transcode_whitelist", cfg.TranscodeWhitelist,
 		"scan_interval", interval.String(),
 		"read_external_cue", cfg.ReadExternalCue,
+		"lossy_cue_min_minutes", cfg.LossyCueMinMinutes,
 	)
 
 	if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -199,6 +205,7 @@ func runScan(args []string) {
 	logDir := fs.String("log-dir", "", "Override log directory path")
 	embeddedCue := fs.String("embedded-cue-formats", "", "Comma-separated lossless formats to check for embedded CUE")
 	readExtCue := fs.Bool("read-external-cue", false, "Look up external .cue for untagged lossless files without embedded CUE")
+	lossyCueMin := fs.Int("lossy-cue-min-minutes", -1, "Split lossy mixes longer than X minutes using matching external .cue (0 disables)")
 	_ = fs.Parse(args)
 	readExtCueSet := false
 	fs.Visit(func(f *flag.Flag) {
@@ -227,6 +234,9 @@ func runScan(args []string) {
 	if readExtCueSet {
 		cfg.ReadExternalCue = *readExtCue
 	}
+	if *lossyCueMin >= 0 {
+		cfg.LossyCueMinMinutes = *lossyCueMin
+	}
 
 	cleanupLog, logFile, err := logger.Init(cfg.LogDir, cfg.LogLevel)
 	if err != nil {
@@ -245,7 +255,7 @@ func runScan(args []string) {
 	jmode, _ := store.JournalMode()
 
 	start := time.Now()
-	summary, err := scanner.FullScan(store, cfg.MediaRoot, scanner.ScanOptions{EmbeddedCueFormats: config.ParseEmbeddedCueFormats(cfg.EmbeddedCueFormats), ReadExternalCue: cfg.ReadExternalCue})
+	summary, err := scanner.FullScan(store, cfg.MediaRoot, scanner.ScanOptions{EmbeddedCueFormats: config.ParseEmbeddedCueFormats(cfg.EmbeddedCueFormats), ReadExternalCue: cfg.ReadExternalCue, LossyCueMinMinutes: cfg.LossyCueMinMinutes})
 	if err != nil {
 		slog.Error("full scan failed", "media_root", cfg.MediaRoot, "err", err)
 		os.Exit(1)
