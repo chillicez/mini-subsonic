@@ -1072,3 +1072,24 @@ func TestTranscodeCacheRangeSeekingAndPrune(t *testing.T) {
 		t.Fatalf("expected newest_dummy.flac to be retained: %v", err)
 	}
 }
+
+func TestCueTracksHaveUniqueVirtualPath(t *testing.T) {
+	srv := setupTestServer(t)
+	c1 := srv.toChild(db.SongRecord{
+		ID: 1, AlbumID: 1, ArtistID: 1, SourcePath: filepath.Join(srv.cfg.MediaRoot, "mix/set.mp3"),
+		IsCueTrack: true, CueIndex: 1, TrackNo: 1, DurationSec: 200, BitRate: 192, SizeBytes: 80000000, Suffix: "mp3", ContentType: "audio/mpeg",
+	}, "", true)
+	c2 := srv.toChild(db.SongRecord{
+		ID: 2, AlbumID: 1, ArtistID: 1, SourcePath: filepath.Join(srv.cfg.MediaRoot, "mix/set.mp3"),
+		IsCueTrack: true, CueIndex: 2, TrackNo: 2, DurationSec: 300, BitRate: 192, SizeBytes: 80000000, Suffix: "mp3", ContentType: "audio/mpeg",
+	}, "", true)
+	if c1.Path == c2.Path {
+		t.Fatalf("expected unique paths for CUE tracks, both got %q", c1.Path)
+	}
+	if c1.Path != "mix/set [Track 01].mp3" || c2.Path != "mix/set [Track 02].mp3" {
+		t.Fatalf("unexpected virtual paths: c1=%q c2=%q", c1.Path, c2.Path)
+	}
+	if c1.Size >= 80000000 || c1.Size <= 0 {
+		t.Fatalf("expected estimated per-track size, got %d", c1.Size)
+	}
+}

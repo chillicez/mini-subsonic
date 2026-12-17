@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.9.1 (2026-12-18)
+
+### 中文
+- **修复 CUE 分轨在 Symfonium 中的缓存串轨问题**：
+  - `toChild` 为每首 CUE 分轨（包括整轨无损 TAK/FLAC 与超长 DJ Mix MP3）生成唯一的虚拟相对路径（如 `... [Track 01].mp3`），并按单曲码率与时长估算 `size`（不再上报整轨容器总大小），彻底解决按 `path` 做本地缓存键的客户端（如 Symfonium）同整轨多曲目互相覆盖/串轨的问题。
+
+### English
+- **Fix CUE Track Cache Collision in Symfonium**:
+  - `toChild` now assigns each CUE-split track (lossless TAK/FLAC and long lossy DJ mixes) a unique virtual relative `path` (e.g. `... [Track 01].mp3`) and an estimated per-track `size`, preventing clients that key local playback/offline caches by `Child.Path` (such as Symfonium) from overwriting or mixing up tracks from the same disc.
+
+---
+
 ## v0.9 (2026-12-18)
 
 ### 中文

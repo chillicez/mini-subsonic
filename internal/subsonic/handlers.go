@@ -336,6 +336,21 @@ func (s *Server) toChild(sg db.SongRecord, coverID string, whitelisted bool) Chi
 	if rel, err := filepath.Rel(s.cfg.MediaRoot, sg.SourcePath); err == nil {
 		relPath = filepath.ToSlash(rel)
 	}
+	sizeBytes := sg.SizeBytes
+	if sg.IsCueTrack {
+		// Give each CUE-split track a unique virtual path so clients that key their local
+		// playback/offline cache by Child.Path (e.g. Symfonium) never collide across tracks.
+		ext := filepath.Ext(relPath)
+		stem := strings.TrimSuffix(relPath, ext)
+		trackIdx := sg.CueIndex
+		if trackIdx <= 0 {
+			trackIdx = sg.TrackNo
+		}
+		relPath = fmt.Sprintf("%s [Track %02d]%s", stem, trackIdx, ext)
+		if sg.BitRate > 0 && sg.DurationSec > 0 {
+			sizeBytes = int64(float64(sg.BitRate) * 1000.0 / 8.0 * sg.DurationSec)
+		}
+	}
 	c := Child{
 		ID:           formatSongID(sg.ID),
 		Parent:       formatAlbumID(sg.AlbumID),
@@ -348,7 +363,7 @@ func (s *Server) toChild(sg db.SongRecord, coverID string, whitelisted bool) Chi
 		Year:         sg.Year,
 		Genre:        sg.Genre,
 		CoverArt:     coverID,
-		Size:         sg.SizeBytes,
+		Size:         sizeBytes,
 		ContentType:  sg.ContentType,
 		Suffix:       sg.Suffix,
 		Duration:     int(math.Round(sg.DurationSec)),
