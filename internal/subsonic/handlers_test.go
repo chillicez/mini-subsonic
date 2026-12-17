@@ -3,6 +3,7 @@ package subsonic
 import (
 	"encoding/json"
 	"encoding/xml"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -238,5 +239,591 @@ func TestBookmarksLifecycle(t *testing.T) {
 	h.ServeHTTP(rec4, httptest.NewRequest(http.MethodGet, "/rest/getBookmarks.view?u=blazar&v=1.16.1&c=Symfonium&f=json", nil))
 	if strings.Contains(rec4.Body.String(), `"Track One"`) {
 		t.Fatalf("deleted bookmark still returned: %s", rec4.Body.String())
+	}
+}
+
+func TestDownloadDirectAndCueHeaders(t *testing.T) {
+	srv := setupTestServer(t)
+	store := srv.store
+	tmp := t.TempDir()
+
+	// 1. Create a real dummy single-track file
+	singlePath := filepath.Join(tmp, "01 - Hello.flac")
+	rawBytes := []byte("fLaC-dummy-original-content")
+	if err := os.WriteFile(singlePath, rawBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cueLosslessPath := filepath.Join(tmp, "disc.tak")
+	if err := os.WriteFile(cueLosslessPath, []byte("tak-dummy"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cueLossyPath := filepath.Join(tmp, "mix.mp3")
+	if err := os.WriteFile(cueLossyPath, []byte("mp3-dummy"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	tx, err := store.DB.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	artID, err := db.UpsertArtist(tx, "Test Artist")
+	if err != nil {
+		t.Fatal(err)
+	}
+	albID, err := db.UpsertAlbum(tx, db.AlbumRecord{
+		ArtistID:   artID,
+		Name:       "Test Album",
+		ArtistName: "Test Artist",
+		DirPath:    tmp,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	singleID, err := db.UpsertSong(tx, db.SongRecord{
+		AlbumID:     albID,
+		ArtistID:    artID,
+		SourcePath:  singlePath,
+		TrackNo:     1,
+		DiscNo:      1,
+		Title:       "Hello",
+		Artist:      "Test Artist",
+		Album:       "Test Album",
+		DurationSec: 120,
+		Suffix:      "flac",
+		ContentType: "audio/flac",
+		IsCueTrack:  false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cueLosslessID, err := db.UpsertSong(tx, db.SongRecord{
+		AlbumID:     albID,
+		ArtistID:    artID,
+		SourcePath:  cueLosslessPath,
+		CueIndex:    2,
+		TrackNo:     2,
+		DiscNo:      1,
+		Title:       "Lossless Track",
+		Artist:      "Test Artist",
+		Album:       "Test Album",
+		StartSec:    10,
+		DurationSec: 30,
+		Suffix:      "tak",
+		ContentType: "audio/x-tak",
+		IsCueTrack:  true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cueLossyID, err := db.UpsertSong(tx, db.SongRecord{
+		AlbumID:     albID,
+		ArtistID:    artID,
+		SourcePath:  cueLossyPath,
+		CueIndex:    3,
+		TrackNo:     3,
+		DiscNo:      1,
+		Title:       "Mix Track",
+		Artist:      "DJ",
+		Album:       "Mix Album",
+		StartSec:    60,
+		DurationSec: 120,
+		Suffix:      "mp3",
+		ContentType: "audio/mpeg",
+		IsCueTrack:  true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+
+	h := srv.Handler()
+
+	// Direct download
+	req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/rest/download.view?u=admin&v=1.16.1&c=test&id=%d", singleID), nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("direct download status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if string(rec.Body.Bytes()) != string(rawBytes) {
+		t.Fatalf("direct download body mismatch: got %q", rec.Body.String())
+	}
+	if cd := rec.Header().Get("Content-Disposition"); !strings.Contains(cd, "attachment") || !strings.Contains(cd, "01 - Hello.flac") {
+		t.Fatalf("unexpected direct Content-Disposition: %q", cd)
+	}
+
+	// HEAD lossless CUE download -> FLAC
+	req2 := httptest.NewRequest(http.MethodHead, fmt.Sprintf("/rest/download.view?u=admin&v=1.16.1&c=test&id=%d", cueLosslessID), nil)
+	rec2 := httptest.NewRecorder()
+	h.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("lossless CUE HEAD status=%d", rec2.Code)
+	}
+	if ct := rec2.Header().Get("Content-Type"); ct != "audio/flac" {
+		t.Fatalf("expected audio/flac, got %q", ct)
+	}
+	if cd := rec2.Header().Get("Content-Disposition"); !strings.Contains(cd, "02 - Lossless Track.flac") {
+		t.Fatalf("unexpected lossless CUE Content-Disposition: %q", cd)
+	}
+
+	// HEAD lossy CUE download -> MP3 copy
+	req3 := httptest.NewRequest(http.MethodHead, fmt.Sprintf("/rest/download.view?u=admin&v=1.16.1&c=test&id=%d", cueLossyID), nil)
+	rec3 := httptest.NewRecorder()
+	h.ServeHTTP(rec3, req3)
+	if rec3.Code != http.StatusOK {
+		t.Fatalf("lossy CUE HEAD status=%d", rec3.Code)
+	}
+	if ct := rec3.Header().Get("Content-Type"); ct != "audio/mpeg" {
+		t.Fatalf("expected audio/mpeg, got %q", ct)
+	}
+	if cd := rec3.Header().Get("Content-Disposition"); !strings.Contains(cd, "03 - Mix Track.mp3") {
+		t.Fatalf("unexpected lossy CUE Content-Disposition: %q", cd)
+	}
+}
+
+func TestStarUnstarAndSetRatingLifecycle(t *testing.T) {
+	srv := setupTestServer(t)
+	store := srv.store
+
+	tx, err := store.DB.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	artID, err := db.UpsertArtist(tx, "Star Artist")
+	if err != nil {
+		t.Fatal(err)
+	}
+	albID, err := db.UpsertAlbum(tx, db.AlbumRecord{
+		ArtistID:   artID,
+		Name:       "Star Album",
+		ArtistName: "Star Artist",
+		DirPath:    "/music/star",
+		SongCount:  1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	songID, err := db.UpsertSong(tx, db.SongRecord{
+		AlbumID:     albID,
+		ArtistID:    artID,
+		SourcePath:  "/music/star/01.flac",
+		TrackNo:     1,
+		DiscNo:      1,
+		Title:       "Star Track",
+		Artist:      "Star Artist",
+		Album:       "Star Album",
+		DurationSec: 200,
+		Suffix:      "flac",
+		ContentType: "audio/flac",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+
+	h := srv.Handler()
+	doJSON := func(path string) map[string]any {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s -> status %d body=%s", path, rec.Code, rec.Body.String())
+		}
+		var out map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("unmarshal %s: %v", path, err)
+		}
+		sub := out["subsonic-response"].(map[string]any)
+		if sub["status"] != "ok" {
+			t.Fatalf("%s -> status=%v body=%s", path, sub["status"], rec.Body.String())
+		}
+		return sub
+	}
+
+	// 1. Star song, album, and artist in one request
+	doJSON(fmt.Sprintf("/rest/star.view?u=alice&v=1.16.1&c=test&f=json&id=%d&albumId=%d&artistId=%d", songID, albID, artID))
+
+	// 2. Set rating 4 on song, 5 on album (al-<id>)
+	doJSON(fmt.Sprintf("/rest/setRating.view?u=alice&v=1.16.1&c=test&f=json&id=%d&rating=4", songID))
+	doJSON(fmt.Sprintf("/rest/setRating.view?u=alice&v=1.16.1&c=test&f=json&id=al-%d&rating=5", albID))
+
+	// 3. Verify getSong reflects starred + userRating=4
+	songResp := doJSON(fmt.Sprintf("/rest/getSong.view?u=alice&v=1.16.1&c=test&f=json&id=%d", songID))
+	sg := songResp["song"].(map[string]any)
+	if sg["starred"] == nil || sg["starred"] == "" {
+		t.Fatalf("expected song to be starred, got %+v", sg)
+	}
+	if int(sg["userRating"].(float64)) != 4 {
+		t.Fatalf("expected song userRating=4, got %v", sg["userRating"])
+	}
+
+	// 4. Verify getAlbum reflects starred + userRating=5
+	albResp := doJSON(fmt.Sprintf("/rest/getAlbum.view?u=alice&v=1.16.1&c=test&f=json&id=%d", albID))
+	al := albResp["album"].(map[string]any)
+	if al["starred"] == nil || al["starred"] == "" {
+		t.Fatalf("expected album to be starred, got %+v", al)
+	}
+	if int(al["userRating"].(float64)) != 5 {
+		t.Fatalf("expected album userRating=5, got %v", al["userRating"])
+	}
+
+	// 5. Verify getStarred2 returns artist, album, and song
+	st2 := doJSON("/rest/getStarred2.view?u=alice&v=1.16.1&c=test&f=json")["starred2"].(map[string]any)
+	if len(st2["artist"].([]any)) != 1 || len(st2["album"].([]any)) != 1 || len(st2["song"].([]any)) != 1 {
+		t.Fatalf("expected 1 starred artist/album/song, got %+v", st2)
+	}
+
+	// 6. Verify getAlbumList2?type=starred returns the starred album
+	al2 := doJSON("/rest/getAlbumList2.view?u=alice&v=1.16.1&c=test&f=json&type=starred")["albumList2"].(map[string]any)
+	if len(al2["album"].([]any)) != 1 {
+		t.Fatalf("expected 1 starred album in albumList2, got %+v", al2)
+	}
+
+	// 7. Clear song rating (rating=0) and unstar all
+	doJSON(fmt.Sprintf("/rest/setRating.view?u=alice&v=1.16.1&c=test&f=json&id=%d&rating=0", songID))
+	doJSON(fmt.Sprintf("/rest/unstar.view?u=alice&v=1.16.1&c=test&f=json&id=%d&albumId=%d&artistId=%d", songID, albID, artID))
+
+	songResp2 := doJSON(fmt.Sprintf("/rest/getSong.view?u=alice&v=1.16.1&c=test&f=json&id=%d", songID))
+	sg2 := songResp2["song"].(map[string]any)
+	if _, has := sg2["starred"]; has {
+		t.Fatalf("expected song starred to be cleared, got %+v", sg2)
+	}
+	if _, has := sg2["userRating"]; has {
+		t.Fatalf("expected song userRating to be cleared, got %+v", sg2)
+	}
+
+	st2After := doJSON("/rest/getStarred2.view?u=alice&v=1.16.1&c=test&f=json")["starred2"].(map[string]any)
+	if st2After["song"] != nil || st2After["album"] != nil || st2After["artist"] != nil {
+		t.Fatalf("expected empty starred2 after unstar, got %+v", st2After)
+	}
+}
+
+func TestUserDBSurvivesLibraryRebuildAndPathMove(t *testing.T) {
+	tmp := t.TempDir()
+	libPath := filepath.Join(tmp, "library.db")
+	userPath := filepath.Join(tmp, "user.db")
+
+	newSrv := func() (*Server, *db.Store) {
+		store, err := db.OpenWithUserDB(libPath, userPath)
+		if err != nil {
+			t.Fatalf("OpenWithUserDB: %v", err)
+		}
+		cfg := config.Default()
+		cfg.DBPath = libPath
+		cfg.UserDBPath = userPath
+		cfg.MediaRoot = tmp
+		cfg.CoverCacheDir = filepath.Join(tmp, "covers")
+		srv, err := NewServer(cfg, store, nil)
+		if err != nil {
+			t.Fatalf("NewServer: %v", err)
+		}
+		return srv, store
+	}
+
+	// Phase 1: Initial library.db with song at /music/old_dir/old_name.flac
+	srv1, store1 := newSrv()
+	tx, _ := store1.DB.Begin()
+	artID, _ := db.UpsertArtist(tx, "Yuki Kajiura")
+	albID, _ := db.UpsertAlbum(tx, db.AlbumRecord{
+		ArtistID: artID, Name: "Fiction", ArtistName: "Yuki Kajiura", DirPath: "/music/old_dir", Year: 2003, SongCount: 1,
+	})
+	songID1, _ := db.UpsertSong(tx, db.SongRecord{
+		AlbumID: albID, ArtistID: artID, SourcePath: "/music/old_dir/old_name.flac",
+		TrackNo: 1, DiscNo: 1, Title: "Key of the Twilight", Artist: "Yuki Kajiura", Album: "Fiction", Year: 2003,
+		DurationSec: 225, Suffix: "flac", ContentType: "audio/flac",
+	})
+	_ = tx.Commit()
+
+	doOK := func(h http.Handler, path string) map[string]any {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s -> status %d", path, rec.Code)
+		}
+		var out map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("unmarshal %s: %v", path, err)
+		}
+		return out["subsonic-response"].(map[string]any)
+	}
+
+	h1 := srv1.Handler()
+	doOK(h1, fmt.Sprintf("/rest/star.view?u=blazar&v=1.16.1&c=test&f=json&id=%d&albumId=%d&artistId=%d", songID1, albID, artID))
+	doOK(h1, fmt.Sprintf("/rest/setRating.view?u=blazar&v=1.16.1&c=test&f=json&id=%d&rating=5", songID1))
+	doOK(h1, fmt.Sprintf("/rest/createBookmark.view?u=blazar&v=1.16.1&c=test&f=json&id=%d&position=42000&comment=fav", songID1))
+	// Scrobble twice (submission=true) + once now-playing (submission=false)
+	doOK(h1, fmt.Sprintf("/rest/scrobble.view?u=blazar&v=1.16.1&c=test&f=json&id=%d&time=1700000000000&submission=true", songID1))
+	doOK(h1, fmt.Sprintf("/rest/scrobble.view?u=blazar&v=1.16.1&c=test&f=json&id=%d&time=1700003600000&submission=true", songID1))
+	doOK(h1, fmt.Sprintf("/rest/scrobble.view?u=blazar&v=1.16.1&c=test&f=json&id=%d&submission=false", songID1))
+	_ = store1.Close()
+
+	// Phase 2: Completely DELETE library.db (keep user.db!), rebuild library.db with shifted IDs & moved file path
+	for _, f := range []string{libPath, libPath + "-wal", libPath + "-shm"} {
+		_ = os.Remove(f)
+	}
+	srv2, store2 := newSrv()
+	defer store2.Close()
+
+	tx2, _ := store2.DB.Begin()
+	// Insert dummy entries first so all IDs shift
+	dArt, _ := db.UpsertArtist(tx2, "Dummy Artist")
+	dAlb, _ := db.UpsertAlbum(tx2, db.AlbumRecord{ArtistID: dArt, Name: "Dummy", ArtistName: "Dummy Artist", DirPath: "/music/dummy", SongCount: 1})
+	_, _ = db.UpsertSong(tx2, db.SongRecord{AlbumID: dAlb, ArtistID: dArt, SourcePath: "/music/dummy/01.mp3", Title: "Dummy", Artist: "Dummy Artist", Album: "Dummy"})
+
+	artID2, _ := db.UpsertArtist(tx2, "Yuki Kajiura")
+	albID2, _ := db.UpsertAlbum(tx2, db.AlbumRecord{
+		ArtistID: artID2, Name: "Fiction", ArtistName: "Yuki Kajiura", DirPath: "/music/renamed_dir/2003", Year: 2003, SongCount: 1,
+	})
+	songID2, _ := db.UpsertSong(tx2, db.SongRecord{
+		AlbumID: albID2, ArtistID: artID2, SourcePath: "/music/renamed_dir/2003/01_moved.tak",
+		TrackNo: 1, DiscNo: 1, Title: "Key of the Twilight", Artist: "Yuki Kajiura", Album: "Fiction", Year: 2003,
+		DurationSec: 225, Suffix: "tak", ContentType: "audio/x-tak",
+	})
+	_ = tx2.Commit()
+
+	if songID2 == songID1 {
+		t.Fatalf("expected shifted song ID after rebuild, still got %d", songID2)
+	}
+
+	h2 := srv2.Handler()
+	sg := doOK(h2, fmt.Sprintf("/rest/getSong.view?u=blazar&v=1.16.1&c=test&f=json&id=%d", songID2))["song"].(map[string]any)
+	if sg["starred"] == nil || sg["starred"] == "" {
+		t.Fatalf("expected starred to survive library.db rebuild & path move, got %+v", sg)
+	}
+	if int(sg["userRating"].(float64)) != 5 {
+		t.Fatalf("expected userRating=5 to survive rebuild, got %v", sg["userRating"])
+	}
+	if int(sg["playCount"].(float64)) != 2 {
+		t.Fatalf("expected playCount=2 to survive rebuild, got %v", sg["playCount"])
+	}
+	if sg["played"] == nil || sg["played"] == "" {
+		t.Fatalf("expected played timestamp to survive rebuild, got %+v", sg)
+	}
+
+	// Verify first_played_at < last_played_at in user.db
+	statsMap, err := store2.GetPlayStatsKeyMap("blazar")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps := statsMap[db.SongMetaKey("Key of the Twilight", "Fiction", "Yuki Kajiura", 2003)]
+	if ps.PlayCount != 2 || ps.FirstPlayedAt == "" || ps.LastPlayedAt == "" || ps.FirstPlayedAt >= ps.LastPlayedAt {
+		t.Fatalf("unexpected play_stats in user.db: %+v", ps)
+	}
+
+	// Verify bookmark points to new songID2
+	bms := doOK(h2, "/rest/getBookmarks.view?u=blazar&v=1.16.1&c=test&f=json")["bookmarks"].(map[string]any)["bookmark"].([]any)
+	if len(bms) != 1 {
+		t.Fatalf("expected 1 bookmark after rebuild, got %d", len(bms))
+	}
+	bmEntry := bms[0].(map[string]any)["entry"].(map[string]any)
+	if bmEntry["id"] != fmt.Sprintf("%d", songID2) {
+		t.Fatalf("expected bookmark entry id=%d, got %v", songID2, bmEntry["id"])
+	}
+
+	// Verify getStarred2 returns artist, album, song after rebuild
+	st2 := doOK(h2, "/rest/getStarred2.view?u=blazar&v=1.16.1&c=test&f=json")["starred2"].(map[string]any)
+	if len(st2["artist"].([]any)) != 1 || len(st2["album"].([]any)) != 1 || len(st2["song"].([]any)) != 1 {
+		t.Fatalf("expected 1 starred artist/album/song after rebuild, got %+v", st2)
+	}
+}
+
+func TestPlaylistsLifecycleAndRebuildSurvival(t *testing.T) {
+	tmp := t.TempDir()
+	libPath := filepath.Join(tmp, "library.db")
+	userPath := filepath.Join(tmp, "user.db")
+
+	newSrv := func() (*Server, *db.Store) {
+		store, err := db.OpenWithUserDB(libPath, userPath)
+		if err != nil {
+			t.Fatalf("OpenWithUserDB: %v", err)
+		}
+		cfg := config.Default()
+		cfg.DBPath = libPath
+		cfg.UserDBPath = userPath
+		cfg.MediaRoot = tmp
+		cfg.CoverCacheDir = filepath.Join(tmp, "covers")
+		srv, err := NewServer(cfg, store, nil)
+		if err != nil {
+			t.Fatalf("NewServer: %v", err)
+		}
+		return srv, store
+	}
+
+	srv1, store1 := newSrv()
+	tx, _ := store1.DB.Begin()
+	artID, _ := db.UpsertArtist(tx, "PL Artist")
+	albID, _ := db.UpsertAlbum(tx, db.AlbumRecord{
+		ArtistID: artID, Name: "PL Album", ArtistName: "PL Artist", DirPath: "/music/pl", Year: 2020, SongCount: 3,
+	})
+	s1, _ := db.UpsertSong(tx, db.SongRecord{AlbumID: albID, ArtistID: artID, SourcePath: "/music/pl/1.flac", TrackNo: 1, DiscNo: 1, Title: "Song A", Artist: "PL Artist", Album: "PL Album", Year: 2020, DurationSec: 100, Suffix: "flac", ContentType: "audio/flac"})
+	s2, _ := db.UpsertSong(tx, db.SongRecord{AlbumID: albID, ArtistID: artID, SourcePath: "/music/pl/2.flac", TrackNo: 2, DiscNo: 1, Title: "Song B", Artist: "PL Artist", Album: "PL Album", Year: 2020, DurationSec: 150, Suffix: "flac", ContentType: "audio/flac"})
+	s3, _ := db.UpsertSong(tx, db.SongRecord{AlbumID: albID, ArtistID: artID, SourcePath: "/music/pl/3.flac", TrackNo: 3, DiscNo: 1, Title: "Song C", Artist: "PL Artist", Album: "PL Album", Year: 2020, DurationSec: 200, Suffix: "flac", ContentType: "audio/flac"})
+	_ = tx.Commit()
+
+	doJSON := func(h http.Handler, path string) map[string]any {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s -> status %d", path, rec.Code)
+		}
+		var out map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("unmarshal %s: %v", path, err)
+		}
+		return out["subsonic-response"].(map[string]any)
+	}
+
+	h1 := srv1.Handler()
+
+	// 1. createPlaylist with [s1, s2]
+	cr := doJSON(h1, fmt.Sprintf("/rest/createPlaylist.view?u=blazar&v=1.16.1&c=test&f=json&name=Favorites&songId=%d&songId=%d", s1, s2))
+	pl := cr["playlist"].(map[string]any)
+	plID := pl["id"].(string)
+	if pl["name"] != "Favorites" || int(pl["songCount"].(float64)) != 2 || int(pl["duration"].(float64)) != 250 {
+		t.Fatalf("unexpected created playlist: %+v", pl)
+	}
+
+	// 2. getPlaylists
+	pls := doJSON(h1, "/rest/getPlaylists.view?u=blazar&v=1.16.1&c=test&f=json")["playlists"].(map[string]any)["playlist"].([]any)
+	if len(pls) != 1 {
+		t.Fatalf("expected 1 playlist, got %d", len(pls))
+	}
+
+	// 3. updatePlaylist: rename, comment, public=true, remove index 0 (Song A), add s3 (Song C) -> [Song B, Song C]
+	doJSON(h1, fmt.Sprintf("/rest/updatePlaylist.view?u=blazar&v=1.16.1&c=test&f=json&playlistId=%s&name=NightMix&comment=chill&public=true&songIndexToRemove=0&songIdToAdd=%d", plID, s3))
+	gp := doJSON(h1, fmt.Sprintf("/rest/getPlaylist.view?u=blazar&v=1.16.1&c=test&f=json&id=%s", plID))["playlist"].(map[string]any)
+	entries := gp["entry"].([]any)
+	if gp["name"] != "NightMix" || gp["comment"] != "chill" || gp["public"] != true || len(entries) != 2 {
+		t.Fatalf("unexpected updated playlist: %+v", gp)
+	}
+	if entries[0].(map[string]any)["title"] != "Song B" || entries[1].(map[string]any)["title"] != "Song C" {
+		t.Fatalf("unexpected playlist order after update: %+v", entries)
+	}
+
+	// 4. createPlaylist overwrite mode (playlistId) -> [Song A, Song C]
+	ov := doJSON(h1, fmt.Sprintf("/rest/createPlaylist.view?u=blazar&v=1.16.1&c=test&f=json&playlistId=%s&songId=%d&songId=%d", plID, s1, s3))["playlist"].(map[string]any)
+	ovEntries := ov["entry"].([]any)
+	if len(ovEntries) != 2 || ovEntries[0].(map[string]any)["title"] != "Song A" || ovEntries[1].(map[string]any)["title"] != "Song C" {
+		t.Fatalf("unexpected playlist after overwrite: %+v", ovEntries)
+	}
+	_ = store1.Close()
+
+	// 5. Delete library.db and rebuild with moved paths & shifted IDs
+	for _, f := range []string{libPath, libPath + "-wal", libPath + "-shm"} {
+		_ = os.Remove(f)
+	}
+	srv2, store2 := newSrv()
+	defer store2.Close()
+
+	tx2, _ := store2.DB.Begin()
+	dArt, _ := db.UpsertArtist(tx2, "Other")
+	dAlb, _ := db.UpsertAlbum(tx2, db.AlbumRecord{ArtistID: dArt, Name: "Other", ArtistName: "Other", DirPath: "/music/other", SongCount: 1})
+	_, _ = db.UpsertSong(tx2, db.SongRecord{AlbumID: dAlb, ArtistID: dArt, SourcePath: "/music/other/0.mp3", Title: "Other", Artist: "Other", Album: "Other"})
+	art2, _ := db.UpsertArtist(tx2, "PL Artist")
+	alb2, _ := db.UpsertAlbum(tx2, db.AlbumRecord{ArtistID: art2, Name: "PL Album", ArtistName: "PL Artist", DirPath: "/music/moved/pl", Year: 2020, SongCount: 2})
+	s1New, _ := db.UpsertSong(tx2, db.SongRecord{AlbumID: alb2, ArtistID: art2, SourcePath: "/music/moved/pl/a.tak", TrackNo: 1, DiscNo: 1, Title: "Song A", Artist: "PL Artist", Album: "PL Album", Year: 2020, DurationSec: 100, Suffix: "tak", ContentType: "audio/x-tak"})
+	s3New, _ := db.UpsertSong(tx2, db.SongRecord{AlbumID: alb2, ArtistID: art2, SourcePath: "/music/moved/pl/c.tak", TrackNo: 3, DiscNo: 1, Title: "Song C", Artist: "PL Artist", Album: "PL Album", Year: 2020, DurationSec: 200, Suffix: "tak", ContentType: "audio/x-tak"})
+	_ = tx2.Commit()
+
+	h2 := srv2.Handler()
+	gp2 := doJSON(h2, fmt.Sprintf("/rest/getPlaylist.view?u=blazar&v=1.16.1&c=test&f=json&id=%s", plID))["playlist"].(map[string]any)
+	e2 := gp2["entry"].([]any)
+	if len(e2) != 2 || e2[0].(map[string]any)["id"] != fmt.Sprintf("%d", s1New) || e2[1].(map[string]any)["id"] != fmt.Sprintf("%d", s3New) {
+		t.Fatalf("expected playlist entries to survive rebuild with new IDs (%d, %d), got %+v", s1New, s3New, e2)
+	}
+
+	// 6. deletePlaylist
+	doJSON(h2, fmt.Sprintf("/rest/deletePlaylist.view?u=blazar&v=1.16.1&c=test&f=json&id=%s", plID))
+	plsAfter := doJSON(h2, "/rest/getPlaylists.view?u=blazar&v=1.16.1&c=test&f=json")["playlists"].(map[string]any)
+	if plsAfter["playlist"] != nil {
+		t.Fatalf("expected empty playlists after delete, got %+v", plsAfter)
+	}
+	gpAfter := doJSON(h2, fmt.Sprintf("/rest/getPlaylist.view?u=blazar&v=1.16.1&c=test&f=json&id=%s", plID))
+	if gpAfter["status"] != "failed" {
+		t.Fatalf("expected failed status for deleted playlist, got %+v", gpAfter)
+	}
+}
+
+func TestPlayQueueAndUserBackedLists(t *testing.T) {
+	srv := setupTestServer(t)
+	store := srv.store
+
+	tx, _ := store.DB.Begin()
+	artID, _ := db.UpsertArtist(tx, "Queue Artist")
+	alb1, _ := db.UpsertAlbum(tx, db.AlbumRecord{ArtistID: artID, Name: "Album Frequent", ArtistName: "Queue Artist", DirPath: "/music/q1", Year: 2021, SongCount: 2})
+	alb2, _ := db.UpsertAlbum(tx, db.AlbumRecord{ArtistID: artID, Name: "Album Recent", ArtistName: "Queue Artist", DirPath: "/music/q2", Year: 2022, SongCount: 1})
+	s1, _ := db.UpsertSong(tx, db.SongRecord{AlbumID: alb1, ArtistID: artID, SourcePath: "/music/q1/1.flac", TrackNo: 1, DiscNo: 1, Title: "Track 1", Artist: "Queue Artist", Album: "Album Frequent", Year: 2021, DurationSec: 180, Suffix: "flac", ContentType: "audio/flac"})
+	s2, _ := db.UpsertSong(tx, db.SongRecord{AlbumID: alb1, ArtistID: artID, SourcePath: "/music/q1/2.flac", TrackNo: 2, DiscNo: 1, Title: "Track 2", Artist: "Queue Artist", Album: "Album Frequent", Year: 2021, DurationSec: 190, Suffix: "flac", ContentType: "audio/flac"})
+	s3, _ := db.UpsertSong(tx, db.SongRecord{AlbumID: alb2, ArtistID: artID, SourcePath: "/music/q2/1.flac", TrackNo: 1, DiscNo: 1, Title: "Track 3", Artist: "Queue Artist", Album: "Album Recent", Year: 2022, DurationSec: 200, Suffix: "flac", ContentType: "audio/flac"})
+	_ = tx.Commit()
+
+	h := srv.Handler()
+	doOK := func(path string) map[string]any {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s -> status %d", path, rec.Code)
+		}
+		var out map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("unmarshal %s: %v", path, err)
+		}
+		return out["subsonic-response"].(map[string]any)
+	}
+
+	// 1. savePlayQueue & getPlayQueue
+	doOK(fmt.Sprintf("/rest/savePlayQueue.view?u=blazar&v=1.16.1&c=Symfonium&f=json&id=%d&id=%d&current=%d&position=55000", s1, s3, s3))
+	pq := doOK("/rest/getPlayQueue.view?u=blazar&v=1.16.1&c=Supersonic&f=json")["playQueue"].(map[string]any)
+	if pq["current"] != fmt.Sprintf("%d", s3) || int64(pq["position"].(float64)) != 55000 || pq["changedBy"] != "Symfonium" {
+		t.Fatalf("unexpected playQueue: %+v", pq)
+	}
+	entries := pq["entry"].([]any)
+	if len(entries) != 2 || entries[0].(map[string]any)["title"] != "Track 1" || entries[1].(map[string]any)["title"] != "Track 3" {
+		t.Fatalf("unexpected playQueue entries: %+v", entries)
+	}
+
+	// Clear playQueue with no id params
+	doOK("/rest/savePlayQueue.view?u=blazar&v=1.16.1&c=Symfonium&f=json")
+	pqCleared := doOK("/rest/getPlayQueue.view?u=blazar&v=1.16.1&c=Supersonic&f=json")
+	if pqCleared["playQueue"] != nil {
+		t.Fatalf("expected nil playQueue after clear, got %+v", pqCleared["playQueue"])
+	}
+
+	// 2. Scrobble: s1 played twice (earlier), s3 played once (later)
+	doOK(fmt.Sprintf("/rest/scrobble.view?u=blazar&v=1.16.1&c=test&f=json&id=%d&time=1700000000000", s1))
+	doOK(fmt.Sprintf("/rest/scrobble.view?u=blazar&v=1.16.1&c=test&f=json&id=%d&time=1700001000000", s1))
+	doOK(fmt.Sprintf("/rest/scrobble.view?u=blazar&v=1.16.1&c=test&f=json&id=%d&time=1700005000000", s3))
+
+	// frequent: Album Frequent (2 plays) > Album Recent (1 play)
+	freq := doOK("/rest/getAlbumList2.view?u=blazar&v=1.16.1&c=test&f=json&type=frequent")["albumList2"].(map[string]any)["album"].([]any)
+	if len(freq) != 2 || freq[0].(map[string]any)["name"] != "Album Frequent" {
+		t.Fatalf("unexpected frequent albums: %+v", freq)
+	}
+
+	// recent: Album Recent (1700005000) > Album Frequent (1700001000)
+	rec := doOK("/rest/getAlbumList2.view?u=blazar&v=1.16.1&c=test&f=json&type=recent")["albumList2"].(map[string]any)["album"].([]any)
+	if len(rec) != 2 || rec[0].(map[string]any)["name"] != "Album Recent" {
+		t.Fatalf("unexpected recent albums: %+v", rec)
+	}
+
+	// highest: rate alb2=5, s2 (in alb1)=3 -> Album Recent (5.0) > Album Frequent (3.0)
+	doOK(fmt.Sprintf("/rest/setRating.view?u=blazar&v=1.16.1&c=test&f=json&id=al-%d&rating=5", alb2))
+	doOK(fmt.Sprintf("/rest/setRating.view?u=blazar&v=1.16.1&c=test&f=json&id=%d&rating=3", s2))
+	high := doOK("/rest/getAlbumList2.view?u=blazar&v=1.16.1&c=test&f=json&type=highest")["albumList2"].(map[string]any)["album"].([]any)
+	if len(high) != 2 || high[0].(map[string]any)["name"] != "Album Recent" {
+		t.Fatalf("unexpected highest albums: %+v", high)
+	}
+
+	// getTopSongs: Track 1 (2 plays) > Track 3 (1 play) > Track 2 (0 plays)
+	top := doOK("/rest/getTopSongs.view?u=blazar&v=1.16.1&c=test&f=json&artist=Queue+Artist&count=10")["topSongs"].(map[string]any)["song"].([]any)
+	if len(top) != 3 || top[0].(map[string]any)["title"] != "Track 1" || top[1].(map[string]any)["title"] != "Track 3" {
+		t.Fatalf("unexpected topSongs order: %+v", top)
 	}
 }

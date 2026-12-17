@@ -40,10 +40,12 @@ type Response struct {
 	Genres                *Genres                 `xml:"genres,omitempty" json:"genres,omitempty"`
 	User                  *User                   `xml:"user,omitempty" json:"user,omitempty"`
 	Playlists             *Playlists              `xml:"playlists,omitempty" json:"playlists,omitempty"`
+	Playlist              *PlaylistWithSongs      `xml:"playlist,omitempty" json:"playlist,omitempty"`
 	Starred               *Starred                `xml:"starred,omitempty" json:"starred,omitempty"`
 	Starred2              *Starred2               `xml:"starred2,omitempty" json:"starred2,omitempty"`
 	InternetRadioStations *EmptyContainer         `xml:"internetRadioStations,omitempty" json:"internetRadioStations,omitempty"`
 	Bookmarks             *Bookmarks              `xml:"bookmarks,omitempty" json:"bookmarks,omitempty"`
+	PlayQueue             *PlayQueue              `xml:"playQueue,omitempty" json:"playQueue,omitempty"`
 	NowPlaying            *EmptyContainer         `xml:"nowPlaying,omitempty" json:"nowPlaying,omitempty"`
 	ArtistInfo2           *EmptyContainer         `xml:"artistInfo2,omitempty" json:"artistInfo2,omitempty"`
 	AlbumInfo             *EmptyContainer         `xml:"albumInfo,omitempty" json:"albumInfo,omitempty"`
@@ -98,40 +100,48 @@ type ArtistID3 struct {
 	ID         string `xml:"id,attr" json:"id"`
 	Name       string `xml:"name,attr" json:"name"`
 	AlbumCount int    `xml:"albumCount,attr" json:"albumCount"`
+	Starred    string `xml:"starred,attr,omitempty" json:"starred,omitempty"`
+	UserRating int    `xml:"userRating,attr,omitempty" json:"userRating,omitempty"`
 }
 
 type ArtistWithAlbumsID3 struct {
 	ID         string     `xml:"id,attr" json:"id"`
 	Name       string     `xml:"name,attr" json:"name"`
 	AlbumCount int        `xml:"albumCount,attr" json:"albumCount"`
+	Starred    string     `xml:"starred,attr,omitempty" json:"starred,omitempty"`
+	UserRating int        `xml:"userRating,attr,omitempty" json:"userRating,omitempty"`
 	Album      []AlbumID3 `xml:"album,omitempty" json:"album,omitempty"`
 }
 
 type AlbumID3 struct {
-	ID        string `xml:"id,attr" json:"id"`
-	Name      string `xml:"name,attr" json:"name"`
-	Artist    string `xml:"artist,attr,omitempty" json:"artist,omitempty"`
-	ArtistID  string `xml:"artistId,attr,omitempty" json:"artistId,omitempty"`
-	CoverArt  string `xml:"coverArt,attr,omitempty" json:"coverArt,omitempty"`
-	SongCount int    `xml:"songCount,attr" json:"songCount"`
-	Duration  int    `xml:"duration,attr" json:"duration"`
-	Year      int    `xml:"year,attr,omitempty" json:"year,omitempty"`
-	Genre     string `xml:"genre,attr,omitempty" json:"genre,omitempty"`
-	Created   string `xml:"created,attr,omitempty" json:"created,omitempty"`
+	ID         string `xml:"id,attr" json:"id"`
+	Name       string `xml:"name,attr" json:"name"`
+	Artist     string `xml:"artist,attr,omitempty" json:"artist,omitempty"`
+	ArtistID   string `xml:"artistId,attr,omitempty" json:"artistId,omitempty"`
+	CoverArt   string `xml:"coverArt,attr,omitempty" json:"coverArt,omitempty"`
+	SongCount  int    `xml:"songCount,attr" json:"songCount"`
+	Duration   int    `xml:"duration,attr" json:"duration"`
+	Year       int    `xml:"year,attr,omitempty" json:"year,omitempty"`
+	Genre      string `xml:"genre,attr,omitempty" json:"genre,omitempty"`
+	Created    string `xml:"created,attr,omitempty" json:"created,omitempty"`
+	Starred    string `xml:"starred,attr,omitempty" json:"starred,omitempty"`
+	UserRating int    `xml:"userRating,attr,omitempty" json:"userRating,omitempty"`
 }
 
 type AlbumWithSongsID3 struct {
-	ID        string  `xml:"id,attr" json:"id"`
-	Name      string  `xml:"name,attr" json:"name"`
-	Artist    string  `xml:"artist,attr,omitempty" json:"artist,omitempty"`
-	ArtistID  string  `xml:"artistId,attr,omitempty" json:"artistId,omitempty"`
-	CoverArt  string  `xml:"coverArt,attr,omitempty" json:"coverArt,omitempty"`
-	SongCount int     `xml:"songCount,attr" json:"songCount"`
-	Duration  int     `xml:"duration,attr" json:"duration"`
-	Year      int     `xml:"year,attr,omitempty" json:"year,omitempty"`
-	Genre     string  `xml:"genre,attr,omitempty" json:"genre,omitempty"`
-	Created   string  `xml:"created,attr,omitempty" json:"created,omitempty"`
-	Song      []Child `xml:"song,omitempty" json:"song,omitempty"`
+	ID         string  `xml:"id,attr" json:"id"`
+	Name       string  `xml:"name,attr" json:"name"`
+	Artist     string  `xml:"artist,attr,omitempty" json:"artist,omitempty"`
+	ArtistID   string  `xml:"artistId,attr,omitempty" json:"artistId,omitempty"`
+	CoverArt   string  `xml:"coverArt,attr,omitempty" json:"coverArt,omitempty"`
+	SongCount  int     `xml:"songCount,attr" json:"songCount"`
+	Duration   int     `xml:"duration,attr" json:"duration"`
+	Year       int     `xml:"year,attr,omitempty" json:"year,omitempty"`
+	Genre      string  `xml:"genre,attr,omitempty" json:"genre,omitempty"`
+	Created    string  `xml:"created,attr,omitempty" json:"created,omitempty"`
+	Starred    string  `xml:"starred,attr,omitempty" json:"starred,omitempty"`
+	UserRating int     `xml:"userRating,attr,omitempty" json:"userRating,omitempty"`
+	Song       []Child `xml:"song,omitempty" json:"song,omitempty"`
 }
 
 type AlbumList2 struct {
@@ -165,6 +175,10 @@ type Child struct {
 	Created               string `xml:"created,attr,omitempty" json:"created,omitempty"`
 	SamplingRate          int    `xml:"samplingRate,attr,omitempty" json:"samplingRate,omitempty"`
 	ChannelCount          int    `xml:"channelCount,attr,omitempty" json:"channelCount,omitempty"`
+	Starred               string `xml:"starred,attr,omitempty" json:"starred,omitempty"`
+	UserRating            int    `xml:"userRating,attr,omitempty" json:"userRating,omitempty"`
+	PlayCount             int    `xml:"playCount,attr,omitempty" json:"playCount,omitempty"`
+	Played                string `xml:"played,attr,omitempty" json:"played,omitempty"`
 }
 
 type SearchResult3 struct {
@@ -243,7 +257,34 @@ type User struct {
 }
 
 type Playlists struct {
-	Playlist []struct{} `xml:"playlist,omitempty" json:"playlist,omitempty"`
+	Playlist []Playlist `xml:"playlist,omitempty" json:"playlist,omitempty"`
+}
+
+type Playlist struct {
+	ID        string `xml:"id,attr" json:"id"`
+	Name      string `xml:"name,attr" json:"name"`
+	Comment   string `xml:"comment,attr,omitempty" json:"comment,omitempty"`
+	Owner     string `xml:"owner,attr,omitempty" json:"owner,omitempty"`
+	Public    bool   `xml:"public,attr" json:"public"`
+	SongCount int    `xml:"songCount,attr" json:"songCount"`
+	Duration  int    `xml:"duration,attr" json:"duration"`
+	Created   string `xml:"created,attr,omitempty" json:"created,omitempty"`
+	Changed   string `xml:"changed,attr,omitempty" json:"changed,omitempty"`
+	CoverArt  string `xml:"coverArt,attr,omitempty" json:"coverArt,omitempty"`
+}
+
+type PlaylistWithSongs struct {
+	ID        string  `xml:"id,attr" json:"id"`
+	Name      string  `xml:"name,attr" json:"name"`
+	Comment   string  `xml:"comment,attr,omitempty" json:"comment,omitempty"`
+	Owner     string  `xml:"owner,attr,omitempty" json:"owner,omitempty"`
+	Public    bool    `xml:"public,attr" json:"public"`
+	SongCount int     `xml:"songCount,attr" json:"songCount"`
+	Duration  int     `xml:"duration,attr" json:"duration"`
+	Created   string  `xml:"created,attr,omitempty" json:"created,omitempty"`
+	Changed   string  `xml:"changed,attr,omitempty" json:"changed,omitempty"`
+	CoverArt  string  `xml:"coverArt,attr,omitempty" json:"coverArt,omitempty"`
+	Entry     []Child `xml:"entry,omitempty" json:"entry,omitempty"`
 }
 
 type Starred struct {
@@ -294,4 +335,13 @@ type Bookmark struct {
 	Created  string `xml:"created,attr" json:"created"`
 	Changed  string `xml:"changed,attr" json:"changed"`
 	Entry    Child  `xml:"entry" json:"entry"`
+}
+
+type PlayQueue struct {
+	Current   string  `xml:"current,attr,omitempty" json:"current,omitempty"`
+	Position  int64   `xml:"position,attr,omitempty" json:"position,omitempty"`
+	Username  string  `xml:"username,attr" json:"username"`
+	Changed   string  `xml:"changed,attr,omitempty" json:"changed,omitempty"`
+	ChangedBy string  `xml:"changedBy,attr,omitempty" json:"changedBy,omitempty"`
+	Entry     []Child `xml:"entry,omitempty" json:"entry,omitempty"`
 }

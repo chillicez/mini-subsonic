@@ -19,7 +19,7 @@ import (
 
 // Bump scanSchemaVersion when track-building logic changes so existing libraries are re-probed once.
 const (
-	scanSchemaVersion   = "6"
+	scanSchemaVersion   = "7"
 	metaScanFingerprint = "scan_fingerprint"
 	maxProbeWorkers     = 4
 )
@@ -205,6 +205,10 @@ func FullScan(store *db.Store, mediaRoot string, opts ScanOptions) (*ScanSummary
 			return nil
 		}
 		if d.IsDir() {
+			if fi, statErr := os.Stat(filepath.Join(path, ".nomedia")); statErr == nil && !fi.IsDir() {
+				slog.Info("scan excluded directory due to .nomedia", "path", path)
+				return fs.SkipDir
+			}
 			return nil
 		}
 		ext := strings.ToLower(filepath.Ext(d.Name()))

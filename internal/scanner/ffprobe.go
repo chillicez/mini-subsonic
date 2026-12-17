@@ -149,6 +149,7 @@ func ProbeFile(ctx context.Context, path string) (*ProbeResult, error) {
 		res.BitRateKbps = int(math.Round(brBps / 1000.0))
 	}
 
+	applyID3v1Fallback(path, res)
 	return res, nil
 }
 

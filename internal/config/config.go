@@ -29,6 +29,7 @@ type Config struct {
 	ReadExternalCue    bool
 	LossyCueMinMinutes int
 	DBPath             string
+	UserDBPath         string
 	CoverCacheDir      string
 	TranscodeCacheDir  string
 	LogDir             string
@@ -53,6 +54,7 @@ func Default() Config {
 		ReadExternalCue:    false,
 		LossyCueMinMinutes: 30,
 		DBPath:             filepath.Join(base, "data", "library.db"),
+		UserDBPath:         "",
 		CoverCacheDir:      filepath.Join(base, "cache", "covers"),
 		TranscodeCacheDir:  filepath.Join(base, "cache", "transcode"),
 		LogDir:             filepath.Join(base, "logs"),
@@ -130,6 +132,10 @@ func Load(path string) (Config, error) {
 					if val != "" {
 						cfg.DBPath = val
 					}
+				case "storage.user_db_path":
+					if val != "" {
+						cfg.UserDBPath = val
+					}
 				case "storage.cover_cache_dir":
 					if val != "" {
 						cfg.CoverCacheDir = val
@@ -204,6 +210,9 @@ func applyEnv(cfg *Config) {
 	}
 	if v := strings.TrimSpace(os.Getenv("MINI_SUBSONIC_DB_PATH")); v != "" {
 		cfg.DBPath = v
+	}
+	if v := strings.TrimSpace(os.Getenv("MINI_SUBSONIC_USER_DB_PATH")); v != "" {
+		cfg.UserDBPath = v
 	}
 	if v := strings.TrimSpace(os.Getenv("MINI_SUBSONIC_COVER_CACHE_DIR")); v != "" {
 		cfg.CoverCacheDir = v
@@ -363,4 +372,12 @@ func parseBool(s string) bool {
 	default:
 		return false
 	}
+}
+
+// EffectiveUserDBPath returns UserDBPath if explicitly configured, otherwise user.db alongside DBPath.
+func (c Config) EffectiveUserDBPath() string {
+	if strings.TrimSpace(c.UserDBPath) != "" {
+		return c.UserDBPath
+	}
+	return filepath.Join(filepath.Dir(c.DBPath), "user.db")
 }

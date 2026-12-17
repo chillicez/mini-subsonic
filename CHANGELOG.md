@@ -1,5 +1,41 @@
 # Changelog
 
+## v0.8 (2026-12-17)
+
+### 中文
+- **独立 `user.db` 用户数据库（路径无关持久化）**：
+  - 新增 `MINI_SUBSONIC_USER_DB_PATH`（默认与 `library.db` 同目录，即 `/data/user.db`），将用户数据与媒体库索引彻底解耦。
+  - 所有用户数据（书签、收藏、评分、播放统计、歌单、播放队列）均以元数据四元组 `(title, album, artist, year)` 关联，移动文件路径、重命名文件或删除重建 `library.db` 后用户数据依然完整保留。
+  - 启动时自动迁移旧版 `library.db` 中的历史书签数据。
+- **完整用户交互与统计接口**：
+  - **收藏与评分**：实现 `/rest/star(.view)`、`/rest/unstar(.view)`、`/rest/setRating(.view)`，升级 `getStarred` / `getStarred2` 真实返回收藏内容，并在各查询接口自动回填 `starred` 与 `userRating`。
+  - **播放统计**：升级 `/rest/scrobble(.view)` 记录 `play_count`、`first_played_at`、`last_played_at`；响应自动回填 `playCount` 与 `played`；激活 `getAlbumList(2)` 的 `frequent` / `recent` / `highest` 排行及 `getTopSongs`。
+  - **歌单管理**：实现 `getPlaylists`、`getPlaylist`、`createPlaylist`（含 `playlistId` 覆盖模式）、`updatePlaylist`、`deletePlaylist`。
+  - **跨设备播放队列**：实现 `savePlayQueue` 与 `getPlayQueue`。
+- **歌曲下载接口 (`/rest/download(.view)`)**：
+  - 单轨文件直接返回原始音频（带 `Content-Disposition: attachment`）；无损整轨 CUE 分轨按起止时间切片导出为带单曲标签的 `.flac`；有损整轨 CUE 分轨通过 `ffmpeg -c:a copy` 无损流复制切片返回。
+- **扫描器增强**：
+  - **ID3v1 编码兼容**：针对仅含 ID3v1 且写入 GBK/GB18030 或 Shift-JIS 的老 MP3（`ffprobe` 输出含 `\uFFFD`），自动读取末尾 128 字节原始 `TAG` 并按 CJK 编码自动解码恢复。
+  - **`.nomedia` 目录排除**：任意目录或其子目录下存在 `.nomedia` 文件时，扫描器自动跳过该目录及全部子目录。
+
+### English
+- **Separate `user.db` for Path-Independent User Data**:
+  - Added `MINI_SUBSONIC_USER_DB_PATH` (defaults to `user.db` alongside `library.db`, i.e. `/data/user.db`), decoupling user state from the media library index.
+  - Bookmarks, starred items, ratings, play statistics, playlists, and play queues are keyed by `(title, album, artist, year)`, surviving file moves, renames, and full `library.db` rebuilds.
+  - Automatically migrates legacy bookmarks from older `library.db` files on startup.
+- **Full User Interaction & Statistics APIs**:
+  - **Starring & Ratings**: Implemented `/rest/star(.view)`, `/rest/unstar(.view)`, `/rest/setRating(.view)`, real `getStarred` / `getStarred2` responses, and `starred` / `userRating` enrichment across browse/search endpoints.
+  - **Play Statistics**: `/rest/scrobble(.view)` records `play_count`, `first_played_at`, and `last_played_at`; enriches `playCount` / `played` on tracks and powers `getAlbumList(2)` (`frequent`, `recent`, `highest`) and `getTopSongs`.
+  - **Playlists**: Implemented `getPlaylists`, `getPlaylist`, `createPlaylist` (including `playlistId` overwrite), `updatePlaylist`, and `deletePlaylist`.
+  - **Cross-Device Play Queue**: Implemented `savePlayQueue` and `getPlayQueue`.
+- **Download Endpoint (`/rest/download(.view)`)**:
+  - Single-track files stream the original file as an attachment; lossless CUE tracks slice to tagged `.flac`; lossy CUE tracks slice via `ffmpeg -c:a copy`.
+- **Scanner Enhancements**:
+  - **ID3v1 Charset Fallback**: Automatically decodes garbled GBK/GB18030 or Shift-JIS ID3v1 tags from the trailing 128-byte `TAG` block on legacy MP3s.
+  - **`.nomedia` Exclusion**: Directories containing a `.nomedia` file and all their subdirectories are skipped during scans.
+
+---
+
 ## v0.7 (2026-12-17)
 
 ### 中文

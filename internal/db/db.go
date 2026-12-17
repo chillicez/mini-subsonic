@@ -71,16 +71,6 @@ CREATE TABLE IF NOT EXISTS meta (
 	value TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS bookmarks (
-	username    TEXT NOT NULL,
-	song_id     INTEGER NOT NULL REFERENCES songs(id) ON DELETE CASCADE,
-	position_ms INTEGER NOT NULL DEFAULT 0,
-	comment     TEXT NOT NULL DEFAULT '',
-	created_at  TEXT NOT NULL,
-	changed_at  TEXT NOT NULL,
-	PRIMARY KEY (username, song_id)
-);
-
 CREATE INDEX IF NOT EXISTS idx_albums_artist_id   ON albums(artist_id);
 CREATE INDEX IF NOT EXISTS idx_albums_year        ON albums(year);
 CREATE INDEX IF NOT EXISTS idx_albums_genre       ON albums(genre COLLATE NOCASE);
@@ -89,11 +79,114 @@ CREATE INDEX IF NOT EXISTS idx_songs_artist_id    ON songs(artist_id);
 CREATE INDEX IF NOT EXISTS idx_songs_source_path  ON songs(source_path);
 `
 
+const userSchemaSQL = `
+CREATE TABLE IF NOT EXISTS bookmarks (
+	username    TEXT NOT NULL,
+	song_key    TEXT NOT NULL,
+	title       TEXT NOT NULL DEFAULT '',
+	album       TEXT NOT NULL DEFAULT '',
+	artist      TEXT NOT NULL DEFAULT '',
+	year        INTEGER NOT NULL DEFAULT 0,
+	position_ms INTEGER NOT NULL DEFAULT 0,
+	comment     TEXT NOT NULL DEFAULT '',
+	created_at  TEXT NOT NULL,
+	changed_at  TEXT NOT NULL,
+	PRIMARY KEY (username, song_key)
+);
+
+CREATE TABLE IF NOT EXISTS starred (
+	username   TEXT NOT NULL,
+	item_type  TEXT NOT NULL, -- 'song', 'album', 'artist'
+	item_key   TEXT NOT NULL,
+	title      TEXT NOT NULL DEFAULT '',
+	album      TEXT NOT NULL DEFAULT '',
+	artist     TEXT NOT NULL DEFAULT '',
+	year       INTEGER NOT NULL DEFAULT 0,
+	starred_at TEXT NOT NULL,
+	PRIMARY KEY (username, item_type, item_key)
+);
+
+CREATE TABLE IF NOT EXISTS ratings (
+	username   TEXT NOT NULL,
+	item_type  TEXT NOT NULL, -- 'song', 'album', 'artist'
+	item_key   TEXT NOT NULL,
+	title      TEXT NOT NULL DEFAULT '',
+	album      TEXT NOT NULL DEFAULT '',
+	artist     TEXT NOT NULL DEFAULT '',
+	year       INTEGER NOT NULL DEFAULT 0,
+	rating     INTEGER NOT NULL,
+	updated_at TEXT NOT NULL,
+	PRIMARY KEY (username, item_type, item_key)
+);
+
+CREATE TABLE IF NOT EXISTS play_stats (
+	username        TEXT NOT NULL,
+	song_key        TEXT NOT NULL,
+	title           TEXT NOT NULL DEFAULT '',
+	album           TEXT NOT NULL DEFAULT '',
+	artist          TEXT NOT NULL DEFAULT '',
+	year            INTEGER NOT NULL DEFAULT 0,
+	play_count      INTEGER NOT NULL DEFAULT 0,
+	first_played_at TEXT NOT NULL,
+	last_played_at  TEXT NOT NULL,
+	PRIMARY KEY (username, song_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_bookmarks_user        ON bookmarks(username);
+CREATE INDEX IF NOT EXISTS idx_user_starred_user_type     ON starred(username, item_type);
+CREATE INDEX IF NOT EXISTS idx_user_ratings_user_type     ON ratings(username, item_type);
+CREATE INDEX IF NOT EXISTS idx_user_play_stats_user_last  ON play_stats(username, last_played_at DESC);
+CREATE INDEX IF NOT EXISTS idx_user_play_stats_user_count ON play_stats(username, play_count DESC);
+
+CREATE TABLE IF NOT EXISTS playlists (
+	id         INTEGER PRIMARY KEY AUTOINCREMENT,
+	username   TEXT NOT NULL,
+	name       TEXT NOT NULL,
+	comment    TEXT NOT NULL DEFAULT '',
+	is_public  INTEGER NOT NULL DEFAULT 0,
+	created_at TEXT NOT NULL,
+	changed_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS playlist_songs (
+	playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+	position    INTEGER NOT NULL,
+	song_key    TEXT NOT NULL,
+	title       TEXT NOT NULL DEFAULT '',
+	album       TEXT NOT NULL DEFAULT '',
+	artist      TEXT NOT NULL DEFAULT '',
+	year        INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (playlist_id, position)
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_playlists_user ON playlists(username);
+
+CREATE TABLE IF NOT EXISTS play_queue (
+	username         TEXT PRIMARY KEY,
+	current_song_key TEXT NOT NULL DEFAULT '',
+	position_ms      INTEGER NOT NULL DEFAULT 0,
+	changed_by       TEXT NOT NULL DEFAULT '',
+	changed_at       TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS play_queue_songs (
+	username TEXT NOT NULL REFERENCES play_queue(username) ON DELETE CASCADE,
+	position INTEGER NOT NULL,
+	song_key TEXT NOT NULL,
+	title    TEXT NOT NULL DEFAULT '',
+	album    TEXT NOT NULL DEFAULT '',
+	artist   TEXT NOT NULL DEFAULT '',
+	year     INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (username, position)
+);
+`
+
 type Store struct {
-	DB *sql.DB
+	DB     *sql.DB
+	UserDB *sql.DB
 }
 
-func Open(dbPath string) (*Store, error) {
+func openSQLite(dbPath string) (*sql.DB, error) {
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
 		return nil, fmt.Errorf("create db dir: %w", err)
 	}
@@ -102,9 +195,6 @@ func Open(dbPath string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
-	// WAL mode lets readers run concurrently with the single scanner writer, so API
-	// queries stay responsive during scans. All writes come from one scanner goroutine;
-	// busy_timeout covers the rare overlap.
 	sqlDB.SetMaxOpenConns(4)
 	sqlDB.SetMaxIdleConns(4)
 
@@ -112,7 +202,6 @@ func Open(dbPath string) (*Store, error) {
 		sqlDB.Close()
 		return nil, fmt.Errorf("ping sqlite: %w", err)
 	}
-
 	var journalMode string
 	if err := sqlDB.QueryRow(`PRAGMA journal_mode = WAL;`).Scan(&journalMode); err != nil {
 		sqlDB.Close()
@@ -122,19 +211,61 @@ func Open(dbPath string) (*Store, error) {
 		sqlDB.Close()
 		return nil, fmt.Errorf("apply pragmas: %w", err)
 	}
-	if _, err := sqlDB.Exec(schemaSQL); err != nil {
-		sqlDB.Close()
-		return nil, fmt.Errorf("migrate schema: %w", err)
+	return sqlDB, nil
+}
+
+// Open opens library.db and automatically opens user.db in the same directory.
+func Open(dbPath string) (*Store, error) {
+	return OpenWithUserDB(dbPath, filepath.Join(filepath.Dir(dbPath), "user.db"))
+}
+
+// OpenWithUserDB opens separate SQLite databases for media library metadata and user data.
+func OpenWithUserDB(dbPath, userDBPath string) (*Store, error) {
+	if userDBPath == "" {
+		userDBPath = filepath.Join(filepath.Dir(dbPath), "user.db")
+	}
+	libDB, err := openSQLite(dbPath)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := libDB.Exec(schemaSQL); err != nil {
+		libDB.Close()
+		return nil, fmt.Errorf("migrate library schema: %w", err)
 	}
 	// Idempotent column migration for existing databases created before cover_hash.
-	_, _ = sqlDB.Exec(`ALTER TABLE albums ADD COLUMN cover_hash TEXT NOT NULL DEFAULT '';`)
-	_, _ = sqlDB.Exec(`CREATE INDEX IF NOT EXISTS idx_albums_cover_hash ON albums(cover_hash);`)
-	return &Store{DB: sqlDB}, nil
+	_, _ = libDB.Exec(`ALTER TABLE albums ADD COLUMN cover_hash TEXT NOT NULL DEFAULT '';`)
+	_, _ = libDB.Exec(`CREATE INDEX IF NOT EXISTS idx_albums_cover_hash ON albums(cover_hash);`)
+
+	userDB, err := openSQLite(userDBPath)
+	if err != nil {
+		libDB.Close()
+		return nil, fmt.Errorf("open user db: %w", err)
+	}
+	if _, err := userDB.Exec(userSchemaSQL); err != nil {
+		libDB.Close()
+		userDB.Close()
+		return nil, fmt.Errorf("migrate user schema: %w", err)
+	}
+
+	st := &Store{DB: libDB, UserDB: userDB}
+	st.migrateLegacyUserTables()
+	return st, nil
 }
 
 func (s *Store) Close() error {
-	if s == nil || s.DB == nil {
+	if s == nil {
 		return nil
 	}
-	return s.DB.Close()
+	var firstErr error
+	if s.UserDB != nil {
+		if err := s.UserDB.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	if s.DB != nil {
+		if err := s.DB.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
 }

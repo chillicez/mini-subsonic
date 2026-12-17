@@ -76,10 +76,15 @@ func (s *Server) handleGetArtists(w http.ResponseWriter, r *http.Request) {
 		s.writeResponse(w, r, errResponse(0, "Failed to list artists: "+err.Error()))
 		return
 	}
+	user := strings.TrimSpace(r.FormValue("u"))
+	indexes := groupArtistsByIndex(artists, false)
+	for i := range indexes {
+		s.enrichArtistsID3(user, indexes[i].Artist)
+	}
 	resp := okResponse()
 	resp.Artists = &ArtistsID3{
 		IgnoredArticles: "",
-		Index:           groupArtistsByIndex(artists, false),
+		Index:           indexes,
 	}
 	s.writeResponse(w, r, resp)
 }
@@ -104,15 +109,22 @@ func (s *Server) handleGetArtist(w http.ResponseWriter, r *http.Request) {
 		s.writeResponse(w, r, errResponse(0, err.Error()))
 		return
 	}
+	user := strings.TrimSpace(r.FormValue("u"))
 	outAlbums := make([]AlbumID3, 0, len(albums))
 	for _, a := range albums {
 		outAlbums = append(outAlbums, toAlbumID3(a))
 	}
+	s.enrichAlbumsID3(user, outAlbums)
+	artStarred, _ := s.store.GetStarredKeyMap(user, "artist")
+	artRatings, _ := s.store.GetRatingsKeyMap(user, "artist")
+	artKey := db.ArtistMetaKey(artist.Name)
 	resp := okResponse()
 	resp.Artist = &ArtistWithAlbumsID3{
 		ID:         formatArtistID(artist.ID),
 		Name:       artist.Name,
 		AlbumCount: artist.AlbumCount,
+		Starred:    artStarred[artKey],
+		UserRating: artRatings[artKey],
 		Album:      outAlbums,
 	}
 	s.writeResponse(w, r, resp)
@@ -140,23 +152,30 @@ func (s *Server) handleGetAlbum(w http.ResponseWriter, r *http.Request) {
 	}
 	whitelisted := s.isWhitelisted(r)
 	coverID := albumCoverID(*album)
+	user := strings.TrimSpace(r.FormValue("u"))
 	outSongs := make([]Child, 0, len(songs))
 	for _, sg := range songs {
 		outSongs = append(outSongs, s.toChild(sg, coverID, whitelisted))
 	}
+	s.enrichSongChildren(user, outSongs)
+	albStarred, _ := s.store.GetStarredKeyMap(user, "album")
+	albRatings, _ := s.store.GetRatingsKeyMap(user, "album")
+	albKey := db.AlbumMetaKey(album.Name, album.ArtistName, album.Year)
 	resp := okResponse()
 	resp.Album = &AlbumWithSongsID3{
-		ID:        formatAlbumID(album.ID),
-		Name:      album.Name,
-		Artist:    album.ArtistName,
-		ArtistID:  formatArtistID(album.ArtistID),
-		CoverArt:  coverID,
-		SongCount: album.SongCount,
-		Duration:  int(math.Round(album.DurationSec)),
-		Year:      album.Year,
-		Genre:     album.Genre,
-		Created:   album.CreatedAt,
-		Song:      outSongs,
+		ID:         formatAlbumID(album.ID),
+		Name:       album.Name,
+		Artist:     album.ArtistName,
+		ArtistID:   formatArtistID(album.ArtistID),
+		CoverArt:   coverID,
+		SongCount:  album.SongCount,
+		Duration:   int(math.Round(album.DurationSec)),
+		Year:       album.Year,
+		Genre:      album.Genre,
+		Created:    album.CreatedAt,
+		Starred:    albStarred[albKey],
+		UserRating: albRatings[albKey],
+		Song:       outSongs,
 	}
 	s.writeResponse(w, r, resp)
 }
@@ -172,14 +191,8 @@ func (s *Server) handleGetAlbumList2(w http.ResponseWriter, r *http.Request) {
 	toYear := parseIntDefault(r.FormValue("toYear"), 0)
 	genre := strings.TrimSpace(r.FormValue("genre"))
 
-	albums, err := s.store.ListAlbumsQuery(db.AlbumListOptions{
-		Type:     listType,
-		Size:     size,
-		Offset:   offset,
-		FromYear: fromYear,
-		ToYear:   toYear,
-		Genre:    genre,
-	})
+	user := strings.TrimSpace(r.FormValue("u"))
+	albums, err := s.queryAlbumsForList(r, listType, size, offset, fromYear, toYear, genre)
 	if err != nil {
 		s.writeResponse(w, r, errResponse(0, err.Error()))
 		return
@@ -188,6 +201,7 @@ func (s *Server) handleGetAlbumList2(w http.ResponseWriter, r *http.Request) {
 	for _, a := range albums {
 		out = append(out, toAlbumID3(a))
 	}
+	s.enrichAlbumsID3(user, out)
 	resp := okResponse()
 	resp.AlbumList2 = &AlbumList2{Album: out}
 	s.writeResponse(w, r, resp)
@@ -213,8 +227,10 @@ func (s *Server) handleGetSong(w http.ResponseWriter, r *http.Request) {
 		coverID = albumCoverID(*album)
 	}
 	c := s.toChild(*song, coverID, s.isWhitelisted(r))
+	items := []Child{c}
+	s.enrichSongChildren(strings.TrimSpace(r.FormValue("u")), items)
 	resp := okResponse()
-	resp.Song = &c
+	resp.Song = &items[0]
 	s.writeResponse(w, r, resp)
 }
 
@@ -279,6 +295,10 @@ func (s *Server) handleSearch3(w http.ResponseWriter, r *http.Request) {
 		res.Song = append(res.Song, s.toChild(sg, albumCoverCache[sg.AlbumID], whitelisted))
 	}
 
+	user := strings.TrimSpace(r.FormValue("u"))
+	s.enrichArtistsID3(user, res.Artist)
+	s.enrichAlbumsID3(user, res.Album)
+	s.enrichSongChildren(user, res.Song)
 	resp := okResponse()
 	resp.SearchResult3 = res
 	s.writeResponse(w, r, resp)
@@ -524,14 +544,15 @@ func (s *Server) handleGetAlbumList(w http.ResponseWriter, r *http.Request) {
 	if listType == "" {
 		listType = "alphabeticalByName"
 	}
-	albums, err := s.store.ListAlbumsQuery(db.AlbumListOptions{
-		Type:     listType,
-		Size:     parseIntDefault(r.FormValue("size"), 10),
-		Offset:   parseIntDefault(r.FormValue("offset"), 0),
-		FromYear: parseIntDefault(r.FormValue("fromYear"), 0),
-		ToYear:   parseIntDefault(r.FormValue("toYear"), 0),
-		Genre:    strings.TrimSpace(r.FormValue("genre")),
-	})
+	albums, err := s.queryAlbumsForList(
+		r,
+		listType,
+		parseIntDefault(r.FormValue("size"), 10),
+		parseIntDefault(r.FormValue("offset"), 0),
+		parseIntDefault(r.FormValue("fromYear"), 0),
+		parseIntDefault(r.FormValue("toYear"), 0),
+		strings.TrimSpace(r.FormValue("genre")),
+	)
 	if err != nil {
 		s.writeResponse(w, r, errResponse(0, err.Error()))
 		return
@@ -540,6 +561,7 @@ func (s *Server) handleGetAlbumList(w http.ResponseWriter, r *http.Request) {
 	for _, a := range albums {
 		out = append(out, toAlbumChild(a))
 	}
+	s.enrichAlbumChildren(strings.TrimSpace(r.FormValue("u")), out)
 	resp := okResponse()
 	resp.AlbumList = &AlbumList{Album: out}
 	s.writeResponse(w, r, resp)
@@ -699,6 +721,7 @@ func (s *Server) songsToChildren(r *http.Request, songs []db.SongRecord) []Child
 	for _, sg := range songs {
 		out = append(out, s.toChild(sg, coverMap[sg.AlbumID], whitelisted))
 	}
+	s.enrichSongChildren(strings.TrimSpace(r.FormValue("u")), out)
 	return out
 }
 
@@ -727,28 +750,6 @@ func (s *Server) handleGetUser(w http.ResponseWriter, r *http.Request) {
 		Folder:              []int{1},
 	}
 	s.writeResponse(w, r, resp)
-}
-
-func (s *Server) handleGetPlaylists(w http.ResponseWriter, r *http.Request) {
-	resp := okResponse()
-	resp.Playlists = &Playlists{}
-	s.writeResponse(w, r, resp)
-}
-
-func (s *Server) handleGetStarred(w http.ResponseWriter, r *http.Request) {
-	resp := okResponse()
-	resp.Starred = &Starred{}
-	s.writeResponse(w, r, resp)
-}
-
-func (s *Server) handleGetStarred2(w http.ResponseWriter, r *http.Request) {
-	resp := okResponse()
-	resp.Starred2 = &Starred2{}
-	s.writeResponse(w, r, resp)
-}
-
-func (s *Server) handleScrobble(w http.ResponseWriter, r *http.Request) {
-	s.writeResponse(w, r, okResponse())
 }
 
 func (s *Server) handleGetInternetRadioStations(w http.ResponseWriter, r *http.Request) {
@@ -861,17 +862,17 @@ func (s *Server) handleGetSimilarSongs2(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleGetTopSongs(w http.ResponseWriter, r *http.Request) {
+	user := strings.TrimSpace(r.FormValue("u"))
+	artist := strings.TrimSpace(r.FormValue("artist"))
+	count := parseIntDefault(r.FormValue("count"), 50)
+	songs, err := s.store.ListTopSongsByArtist(user, artist, count)
+	if err != nil {
+		s.writeResponse(w, r, errResponse(0, err.Error()))
+		return
+	}
 	resp := okResponse()
-	resp.TopSongs = &SongsList{}
+	resp.TopSongs = &SongsList{Song: s.songsToChildren(r, songs)}
 	s.writeResponse(w, r, resp)
-}
-
-func (s *Server) handleGetPlayQueue(w http.ResponseWriter, r *http.Request) {
-	s.writeResponse(w, r, okResponse())
-}
-
-func (s *Server) handleSavePlayQueue(w http.ResponseWriter, r *http.Request) {
-	s.writeResponse(w, r, okResponse())
 }
 
 // handleGetLyrics and handleGetLyricsBySongId are implemented in lyrics.go.

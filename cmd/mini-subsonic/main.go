@@ -123,7 +123,7 @@ func runServe(args []string) {
 	}
 	defer cleanupLog()
 
-	store, err := db.Open(cfg.DBPath)
+	store, err := db.OpenWithUserDB(cfg.DBPath, cfg.EffectiveUserDBPath())
 	if err != nil {
 		slog.Error("open db failed", "db_path", cfg.DBPath, "err", err)
 		os.Exit(1)
@@ -179,6 +179,7 @@ func runServe(args []string) {
 	slog.Info("mini-subsonic server started",
 		"listen", cfg.Listen,
 		"db", cfg.DBPath,
+		"user_db", cfg.EffectiveUserDBPath(),
 		"media_root", cfg.MediaRoot,
 		"log_file", logFile,
 		"auth", authMode,
@@ -246,7 +247,7 @@ func runScan(args []string) {
 	}
 	defer cleanupLog()
 
-	store, err := db.Open(cfg.DBPath)
+	store, err := db.OpenWithUserDB(cfg.DBPath, cfg.EffectiveUserDBPath())
 	if err != nil {
 		slog.Error("open db failed", "db_path", cfg.DBPath, "err", err)
 		os.Exit(1)
