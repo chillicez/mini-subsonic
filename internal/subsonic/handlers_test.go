@@ -606,11 +606,11 @@ func TestUserDBSurvivesLibraryRebuildAndPathMove(t *testing.T) {
 	}
 
 	// Verify first_played_at < last_played_at in user.db
-	statsMap, err := store2.GetPlayStatsKeyMap("blazar")
+	statsMap, err := store2.GetPlayStatsIDMap("blazar")
 	if err != nil {
 		t.Fatal(err)
 	}
-	ps := statsMap[db.SongMetaKey("Key of the Twilight", "Fiction", "Yuki Kajiura", 2003)]
+	ps := statsMap[songID2]
 	if ps.PlayCount != 2 || ps.FirstPlayedAt == "" || ps.LastPlayedAt == "" || ps.FirstPlayedAt >= ps.LastPlayedAt {
 		t.Fatalf("unexpected play_stats in user.db: %+v", ps)
 	}
@@ -825,5 +825,164 @@ func TestPlayQueueAndUserBackedLists(t *testing.T) {
 	top := doOK("/rest/getTopSongs.view?u=blazar&v=1.16.1&c=test&f=json&artist=Queue+Artist&count=10")["topSongs"].(map[string]any)["song"].([]any)
 	if len(top) != 3 || top[0].(map[string]any)["title"] != "Track 1" || top[1].(map[string]any)["title"] != "Track 3" {
 		t.Fatalf("unexpected topSongs order: %+v", top)
+	}
+}
+
+func TestUIDSelfHealingTagEditAndDisambiguation(t *testing.T) {
+	tmp := t.TempDir()
+	libPath := filepath.Join(tmp, "library.db")
+	userPath := filepath.Join(tmp, "user.db")
+
+	store, err := db.OpenWithUserDB(libPath, userPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	cfg := config.Default()
+	cfg.DBPath = libPath
+	cfg.UserDBPath = userPath
+	cfg.MediaRoot = "/music"
+	cfg.CoverCacheDir = filepath.Join(tmp, "covers")
+	srv, err := NewServer(cfg, store, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Insert two tracks with IDENTICAL (title, album, artist, year) but different content_fp & duration (Studio vs Live)
+	tx, _ := store.DB.Begin()
+	artID, _ := db.UpsertArtist(tx, "Same Artist")
+	albID, _ := db.UpsertAlbum(tx, db.AlbumRecord{ArtistID: artID, Name: "Same Album", ArtistName: "Same Artist", DirPath: "/music/same", Year: 2020, SongCount: 2})
+	studioID, _ := db.UpsertSong(tx, db.SongRecord{
+		AlbumID: albID, ArtistID: artID, SourcePath: "/music/same/01_studio.flac",
+		TrackNo: 1, DiscNo: 1, Title: "Duplicate Title", Artist: "Same Artist", Album: "Same Album", Year: 2020,
+		DurationSec: 210, Suffix: "flac", ContentType: "audio/flac", ContentFP: "fp_studio_1111",
+	})
+	liveID, _ := db.UpsertSong(tx, db.SongRecord{
+		AlbumID: albID, ArtistID: artID, SourcePath: "/music/same/02_live.flac",
+		TrackNo: 2, DiscNo: 1, Title: "Duplicate Title", Artist: "Same Artist", Album: "Same Album", Year: 2020,
+		DurationSec: 340, Suffix: "flac", ContentType: "audio/flac", ContentFP: "fp_live_2222",
+	})
+	_ = tx.Commit()
+
+	h := srv.Handler()
+	doOK := func(path string) map[string]any {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		var out map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return out["subsonic-response"].(map[string]any)
+	}
+
+	// 1. Star & rate ONLY the Studio version -> Live version must NOT collide!
+	doOK(fmt.Sprintf("/rest/star.view?u=blazar&v=1.16.1&c=test&f=json&id=%d", studioID))
+	doOK(fmt.Sprintf("/rest/setRating.view?u=blazar&v=1.16.1&c=test&f=json&id=%d&rating=5", studioID))
+
+	liveResp := doOK(fmt.Sprintf("/rest/getSong.view?u=blazar&v=1.16.1&c=test&f=json&id=%d", liveID))["song"].(map[string]any)
+	if liveResp["starred"] != nil || liveResp["userRating"] != nil {
+		t.Fatalf("live track collided with studio track! got %+v", liveResp)
+	}
+
+	// 2. Edit tags AND content_fp IN-PLACE on Studio track (same rel_path) -> must match via (rel_path, cue_index) and self-heal content_fp!
+	_, err = store.DB.Exec(`
+		UPDATE songs SET title = 'Duplicate Title (Remastered)', year = 2024, content_fp = 'fp_studio_edited_3333'
+		WHERE id = ?
+	`, studioID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	studioResp := doOK(fmt.Sprintf("/rest/getSong.view?u=blazar&v=1.16.1&c=test&f=json&id=%d", studioID))["song"].(map[string]any)
+	if studioResp["starred"] == nil || int(studioResp["userRating"].(float64)) != 5 {
+		t.Fatalf("expected studio track star/rating to survive in-place tag+fp edit, got %+v", studioResp)
+	}
+
+	// 3. Now MOVE the edited Studio track to a brand new path -> self-healed content_fp ('fp_studio_edited_3333') must catch it!
+	_, err = store.DB.Exec(`UPDATE songs SET source_path = '/music/moved_again/studio_new.flac' WHERE id = ?`, studioID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	studioMoved := doOK(fmt.Sprintf("/rest/getSong.view?u=blazar&v=1.16.1&c=test&f=json&id=%d", studioID))["song"].(map[string]any)
+	if studioMoved["starred"] == nil || int(studioMoved["userRating"].(float64)) != 5 {
+		t.Fatalf("expected self-healed content_fp to survive subsequent move, got %+v", studioMoved)
+	}
+}
+
+func TestStreamSmoothNetworkSwitch(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := db.Open(filepath.Join(tmp, "library.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	cfg := config.Default()
+	cfg.MediaRoot = tmp
+	cfg.CoverCacheDir = filepath.Join(tmp, "covers")
+	cfg.TranscodeMode = config.TranscodeLossless
+	cfg.TranscodeFormat = "opus"
+	cfg.TranscodeBitRate = 128
+	cfg.TranscodeWhitelist = "127.0.0.1"
+	srv, err := NewServer(cfg, store, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mkFlac := func(name string) string {
+		p := filepath.Join(tmp, name)
+		data := make([]byte, 128)
+		copy(data, "fLaC-dummy-payload-"+name)
+		if err := os.WriteFile(p, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	p1, p2, p3 := mkFlac("01.flac"), mkFlac("02.flac"), mkFlac("03.flac")
+
+	tx, _ := store.DB.Begin()
+	artID, _ := db.UpsertArtist(tx, "Switch Artist")
+	albID, _ := db.UpsertAlbum(tx, db.AlbumRecord{ArtistID: artID, Name: "Switch Album", ArtistName: "Switch Artist", DirPath: tmp, SongCount: 3})
+	s1, _ := db.UpsertSong(tx, db.SongRecord{AlbumID: albID, ArtistID: artID, SourcePath: p1, TrackNo: 1, DiscNo: 1, Title: "T1", Artist: "Switch Artist", Album: "Switch Album", DurationSec: 180, Suffix: "flac", ContentType: "audio/flac", BitRate: 1000})
+	s2, _ := db.UpsertSong(tx, db.SongRecord{AlbumID: albID, ArtistID: artID, SourcePath: p2, TrackNo: 2, DiscNo: 1, Title: "T2", Artist: "Switch Artist", Album: "Switch Album", DurationSec: 180, Suffix: "flac", ContentType: "audio/flac", BitRate: 1000})
+	s3, _ := db.UpsertSong(tx, db.SongRecord{AlbumID: albID, ArtistID: artID, SourcePath: p3, TrackNo: 3, DiscNo: 1, Title: "T3", Artist: "Switch Artist", Album: "Switch Album", DurationSec: 180, Suffix: "flac", ContentType: "audio/flac", BitRate: 1000})
+	_ = tx.Commit()
+
+	doReq := func(h http.Handler, method, path, remoteAddr, rangeHdr string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, nil)
+		req.RemoteAddr = remoteAddr
+		if rangeHdr != "" {
+			req.Header.Set("Range", rangeHdr)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	h := srv.Handler()
+
+	// On Wi-Fi (whitelisted): start T1 and pre-cache T2
+	r1 := doReq(h, http.MethodGet, fmt.Sprintf("/rest/stream.view?u=blazar&v=1.16.1&c=Symfonium&id=%d", s1), "127.0.0.1:5000", "bytes=0-31")
+	r2 := doReq(h, http.MethodGet, fmt.Sprintf("/rest/stream.view?u=blazar&v=1.16.1&c=Symfonium&id=%d", s2), "127.0.0.1:5001", "bytes=0-31")
+	if r1.Code != http.StatusPartialContent || !strings.HasPrefix(r1.Header().Get("ETag"), `"raw-`) {
+		t.Fatalf("Wi-Fi T1 failed: code=%d etag=%s", r1.Code, r1.Header().Get("ETag"))
+	}
+	if r2.Code != http.StatusPartialContent || !strings.HasPrefix(r2.Header().Get("ETag"), `"raw-`) {
+		t.Fatalf("Wi-Fi T2 precache failed: code=%d etag=%s", r2.Code, r2.Header().Get("ETag"))
+	}
+
+	// Switch to 4G (non-whitelisted 203.0.113.9): T1 and pre-cached T2 resume cleanly as 206 raw
+	r1Cont := doReq(h, http.MethodGet, fmt.Sprintf("/rest/stream.view?u=blazar&v=1.16.1&c=Symfonium&id=%d", s1), "203.0.113.9:6000", "bytes=32-63")
+	r2Cont := doReq(h, http.MethodGet, fmt.Sprintf("/rest/stream.view?u=blazar&v=1.16.1&c=Symfonium&id=%d", s2), "203.0.113.9:6001", "bytes=32-63")
+	if r1Cont.Code != http.StatusPartialContent || r1Cont.Header().Get("Content-Type") != "audio/flac" {
+		t.Fatalf("4G T1 continuation should stay 206 flac, got code=%d ct=%s", r1Cont.Code, r1Cont.Header().Get("Content-Type"))
+	}
+	if r2Cont.Code != http.StatusPartialContent || r2Cont.Header().Get("Content-Type") != "audio/flac" {
+		t.Fatalf("4G T2 precache continuation should stay 206 flac, got code=%d ct=%s", r2Cont.Code, r2Cont.Header().Get("Content-Type"))
+	}
+
+	// New track T3 on 4G immediately switches to Opus transcode
+	r3New := doReq(h, http.MethodHead, fmt.Sprintf("/rest/stream.view?u=blazar&v=1.16.1&c=Symfonium&id=%d", s3), "203.0.113.9:6002", "")
+	if r3New.Code != http.StatusOK || r3New.Header().Get("Content-Type") != "audio/ogg" || !strings.HasPrefix(r3New.Header().Get("ETag"), `"tx-`) {
+		t.Fatalf("4G new T3 should transcode to audio/ogg with tx ETag, got code=%d ct=%s etag=%s", r3New.Code, r3New.Header().Get("Content-Type"), r3New.Header().Get("ETag"))
 	}
 }

@@ -61,6 +61,8 @@ CREATE TABLE IF NOT EXISTS songs (
 	size_bytes   INTEGER NOT NULL DEFAULT 0,
 	content_type TEXT NOT NULL,
 	file_mtime   INTEGER NOT NULL DEFAULT 0,
+	content_fp   TEXT NOT NULL DEFAULT '',
+	mbid         TEXT NOT NULL DEFAULT '',
 	created_at   TEXT NOT NULL,
 	updated_at   TEXT NOT NULL,
 	UNIQUE(source_path, is_cue_track, cue_index)
@@ -169,6 +171,117 @@ CREATE TABLE IF NOT EXISTS play_queue (
 	changed_at       TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS user_tracks (
+	track_uid    TEXT PRIMARY KEY,
+	mbid         TEXT NOT NULL DEFAULT '',
+	content_fp   TEXT NOT NULL DEFAULT '',
+	rel_path     TEXT NOT NULL DEFAULT '',
+	cue_index    INTEGER NOT NULL DEFAULT 0,
+	norm_title   TEXT NOT NULL DEFAULT '',
+	norm_album   TEXT NOT NULL DEFAULT '',
+	norm_artist  TEXT NOT NULL DEFAULT '',
+	title        TEXT NOT NULL DEFAULT '',
+	album        TEXT NOT NULL DEFAULT '',
+	artist       TEXT NOT NULL DEFAULT '',
+	year         INTEGER NOT NULL DEFAULT 0,
+	duration_sec REAL NOT NULL DEFAULT 0,
+	disc_no      INTEGER NOT NULL DEFAULT 1,
+	track_no     INTEGER NOT NULL DEFAULT 0,
+	created_at   TEXT NOT NULL,
+	updated_at   TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS user_albums (
+	album_uid   TEXT PRIMARY KEY,
+	mbid        TEXT NOT NULL DEFAULT '',
+	rel_dir     TEXT NOT NULL DEFAULT '',
+	cover_hash  TEXT NOT NULL DEFAULT '',
+	norm_name   TEXT NOT NULL DEFAULT '',
+	norm_artist TEXT NOT NULL DEFAULT '',
+	name        TEXT NOT NULL DEFAULT '',
+	artist_name TEXT NOT NULL DEFAULT '',
+	year        INTEGER NOT NULL DEFAULT 0,
+	created_at  TEXT NOT NULL,
+	updated_at  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS user_artists (
+	artist_uid TEXT PRIMARY KEY,
+	mbid       TEXT NOT NULL DEFAULT '',
+	norm_name  TEXT NOT NULL DEFAULT '',
+	name       TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS bookmarks_v2 (
+	username    TEXT NOT NULL,
+	track_uid   TEXT NOT NULL,
+	position_ms INTEGER NOT NULL DEFAULT 0,
+	comment     TEXT NOT NULL DEFAULT '',
+	created_at  TEXT NOT NULL,
+	changed_at  TEXT NOT NULL,
+	PRIMARY KEY (username, track_uid)
+);
+
+CREATE TABLE IF NOT EXISTS starred_v2 (
+	username   TEXT NOT NULL,
+	item_type  TEXT NOT NULL, -- 'song', 'album', 'artist'
+	item_uid   TEXT NOT NULL,
+	starred_at TEXT NOT NULL,
+	PRIMARY KEY (username, item_type, item_uid)
+);
+
+CREATE TABLE IF NOT EXISTS ratings_v2 (
+	username   TEXT NOT NULL,
+	item_type  TEXT NOT NULL, -- 'song', 'album', 'artist'
+	item_uid   TEXT NOT NULL,
+	rating     INTEGER NOT NULL,
+	updated_at TEXT NOT NULL,
+	PRIMARY KEY (username, item_type, item_uid)
+);
+
+CREATE TABLE IF NOT EXISTS play_stats_v2 (
+	username        TEXT NOT NULL,
+	track_uid       TEXT NOT NULL,
+	play_count      INTEGER NOT NULL DEFAULT 0,
+	first_played_at TEXT NOT NULL,
+	last_played_at  TEXT NOT NULL,
+	PRIMARY KEY (username, track_uid)
+);
+
+CREATE TABLE IF NOT EXISTS playlist_songs_v2 (
+	playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+	position    INTEGER NOT NULL,
+	track_uid   TEXT NOT NULL,
+	PRIMARY KEY (playlist_id, position)
+);
+
+CREATE TABLE IF NOT EXISTS play_queue_v2 (
+	username          TEXT PRIMARY KEY,
+	current_track_uid TEXT NOT NULL DEFAULT '',
+	position_ms       INTEGER NOT NULL DEFAULT 0,
+	changed_by        TEXT NOT NULL DEFAULT '',
+	changed_at        TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS play_queue_songs_v2 (
+	username  TEXT NOT NULL REFERENCES play_queue_v2(username) ON DELETE CASCADE,
+	position  INTEGER NOT NULL,
+	track_uid TEXT NOT NULL,
+	PRIMARY KEY (username, position)
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_tracks_fp       ON user_tracks(content_fp);
+CREATE INDEX IF NOT EXISTS idx_user_tracks_path     ON user_tracks(rel_path, cue_index);
+CREATE INDEX IF NOT EXISTS idx_user_tracks_norm     ON user_tracks(norm_title, norm_album, norm_artist);
+CREATE INDEX IF NOT EXISTS idx_user_albums_dir      ON user_albums(rel_dir);
+CREATE INDEX IF NOT EXISTS idx_user_artists_norm    ON user_artists(norm_name);
+CREATE INDEX IF NOT EXISTS idx_bookmarks_v2_user    ON bookmarks_v2(username);
+CREATE INDEX IF NOT EXISTS idx_starred_v2_user_type ON starred_v2(username, item_type);
+CREATE INDEX IF NOT EXISTS idx_ratings_v2_user_type ON ratings_v2(username, item_type);
+CREATE INDEX IF NOT EXISTS idx_play_stats_v2_user   ON play_stats_v2(username, last_played_at DESC);
+
 CREATE TABLE IF NOT EXISTS play_queue_songs (
 	username TEXT NOT NULL REFERENCES play_queue(username) ON DELETE CASCADE,
 	position INTEGER NOT NULL,
@@ -182,8 +295,13 @@ CREATE TABLE IF NOT EXISTS play_queue_songs (
 `
 
 type Store struct {
-	DB     *sql.DB
-	UserDB *sql.DB
+	DB        *sql.DB
+	UserDB    *sql.DB
+	MediaRoot string
+}
+
+func (s *Store) SetMediaRoot(root string) {
+	s.MediaRoot = root
 }
 
 func openSQLite(dbPath string) (*sql.DB, error) {
@@ -235,6 +353,9 @@ func OpenWithUserDB(dbPath, userDBPath string) (*Store, error) {
 	// Idempotent column migration for existing databases created before cover_hash.
 	_, _ = libDB.Exec(`ALTER TABLE albums ADD COLUMN cover_hash TEXT NOT NULL DEFAULT '';`)
 	_, _ = libDB.Exec(`CREATE INDEX IF NOT EXISTS idx_albums_cover_hash ON albums(cover_hash);`)
+	_, _ = libDB.Exec(`ALTER TABLE songs ADD COLUMN content_fp TEXT NOT NULL DEFAULT '';`)
+	_, _ = libDB.Exec(`ALTER TABLE songs ADD COLUMN mbid TEXT NOT NULL DEFAULT '';`)
+	_, _ = libDB.Exec(`CREATE INDEX IF NOT EXISTS idx_songs_content_fp ON songs(content_fp);`)
 
 	userDB, err := openSQLite(userDBPath)
 	if err != nil {

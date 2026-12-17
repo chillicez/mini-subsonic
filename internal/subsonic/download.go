@@ -36,17 +36,32 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Single-track file: serve the original audio file directly.
+	// Single-track file: if a matching external .lrc exists, embed it as LYRICS via stream copy;
+	// otherwise serve the original audio file directly.
 	if !song.IsCueTrack {
 		s.downloadDirectFile(w, r, song, user, client)
 		return
 	}
 
-	// Whole-disc CUE track: slice lossless to FLAC, or lossy via ffmpeg stream copy.
+	// Whole-disc CUE track: slice lossless to FLAC, or lossy via ffmpeg stream copy,
+	// embedding matching container *track%02d*lyrics* tag or external .lrc as LYRICS.
 	s.downloadCueTrack(w, r, song, user, client)
 }
 
 func (s *Server) downloadDirectFile(w http.ResponseWriter, r *http.Request, song *db.SongRecord, user, client string) {
+	filename := filepath.Base(song.SourcePath)
+
+	// Check for matching external .lrc file on GET requests; if found and format supports remuxing,
+	// embed as LYRICS tag into a temporary copy without modifying the original media file.
+	if r.Method != http.MethodHead {
+		if extLRC := findExternalLRC(song); extLRC != "" {
+			lyricsText := normalizeLRCOffset(extLRC)
+			if s.tryServeRemuxWithLyrics(w, r, song, filename, lyricsText, user, client) {
+				return
+			}
+		}
+	}
+
 	f, err := os.Open(song.SourcePath)
 	if err != nil {
 		slog.Error("download open media file failed", "user", user, "song_id", song.ID, "source_path", song.SourcePath, "err", err)
@@ -62,7 +77,6 @@ func (s *Server) downloadDirectFile(w http.ResponseWriter, r *http.Request, song
 		return
 	}
 
-	filename := filepath.Base(song.SourcePath)
 	slog.Info("user download",
 		"user", user,
 		"client", client,
@@ -77,6 +91,90 @@ func (s *Server) downloadDirectFile(w http.ResponseWriter, r *http.Request, song
 	w.Header().Set("Content-Type", song.ContentType)
 	setAttachmentHeader(w, filename)
 	http.ServeContent(w, r, filename, st.ModTime(), f)
+}
+
+// tryServeRemuxWithLyrics copies all streams/metadata from song.SourcePath into a temporary file
+// with -metadata LYRICS=<lyrics> and serves it. Returns false if the format cannot be remuxed
+// so the caller can fall back to serving the original file directly.
+func (s *Server) tryServeRemuxWithLyrics(w http.ResponseWriter, r *http.Request, song *db.SongRecord, filename, lyricsText, user, client string) bool {
+	muxFormat, extraArgs, ok := remuxFormatForDirectLyrics(song.Suffix)
+	if !ok {
+		return false
+	}
+
+	ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(filename), "."))
+	if ext == "" {
+		ext = strings.ToLower(song.Suffix)
+	}
+	tmpFile, err := os.CreateTemp("", "mini-subsonic-dl-*."+ext)
+	if err != nil {
+		return false
+	}
+	tmpPath := tmpFile.Name()
+	_ = tmpFile.Close()
+	defer os.Remove(tmpPath)
+
+	args := []string{"-v", "error", "-y", "-i", song.SourcePath, "-map", "0", "-c", "copy"}
+	args = append(args, "-metadata", "LYRICS="+lyricsText)
+	args = append(args, extraArgs...)
+	args = append(args, "-f", muxFormat, tmpPath)
+
+	cmd := exec.CommandContext(r.Context(), "ffmpeg", args...)
+	stderr := &limitedBuffer{max: 4096}
+	cmd.Stderr = stderr
+
+	if err := cmd.Run(); err != nil {
+		if r.Context().Err() != nil {
+			slog.Info("user download canceled", "user", user, "song_id", song.ID, "title", song.Title)
+			return true
+		}
+		slog.Warn("download remux with external LRC failed, falling back to direct file",
+			"user", user, "song_id", song.ID, "suffix", song.Suffix, "err", err, "stderr", strings.TrimSpace(stderr.String()))
+		return false
+	}
+
+	outF, err := os.Open(tmpPath)
+	if err != nil {
+		return false
+	}
+	defer outF.Close()
+
+	st, err := outF.Stat()
+	if err != nil {
+		return false
+	}
+
+	slog.Info("user download",
+		"user", user,
+		"client", client,
+		"remote_addr", r.RemoteAddr,
+		"song_id", song.ID,
+		"title", song.Title,
+		"mode", "direct-with-lrc",
+		"format", song.Suffix,
+		"filename", filename,
+	)
+
+	w.Header().Set("Content-Type", song.ContentType)
+	setAttachmentHeader(w, filename)
+	w.Header().Set("Cache-Control", "no-store")
+	http.ServeContent(w, r, filename, st.ModTime(), outF)
+	return true
+}
+
+func remuxFormatForDirectLyrics(suffix string) (muxFormat string, extraArgs []string, ok bool) {
+	switch strings.ToLower(strings.TrimSpace(suffix)) {
+	case "flac":
+		return "flac", nil, true
+	case "mp3":
+		return "mp3", []string{"-id3v2_version", "3"}, true
+	case "m4a":
+		return "mp4", []string{"-movflags", "+faststart"}, true
+	case "opus", "ogg":
+		return "ogg", nil, true
+	default:
+		return "", nil, false
+	}
 }
 
 func (s *Server) downloadCueTrack(w http.ResponseWriter, r *http.Request, song *db.SongRecord, user, client string) {
@@ -127,6 +225,12 @@ func (s *Server) downloadCueTrack(w http.ResponseWriter, r *http.Request, song *
 		return
 	}
 
+	// Resolve lyrics for CUE track: container *track%02d*lyrics* tag first, then external <title>.lrc.
+	lyricsText := ""
+	if raw := s.loadSongLyrics(r.Context(), song); raw != "" {
+		lyricsText = normalizeLRCOffset(raw)
+	}
+
 	slog.Info("user download",
 		"user", user,
 		"client", client,
@@ -137,6 +241,7 @@ func (s *Server) downloadCueTrack(w http.ResponseWriter, r *http.Request, song *
 		"format", muxFormat,
 		"start_sec", effectiveStart,
 		"duration_sec", effectiveDur,
+		"has_lyrics", lyricsText != "",
 		"filename", filename,
 	)
 
@@ -159,8 +264,11 @@ func (s *Server) downloadCueTrack(w http.ResponseWriter, r *http.Request, song *
 	args = append(args, "-i", song.SourcePath)
 	args = append(args, "-t", fmt.Sprintf("%.3f", effectiveDur))
 	args = append(args, "-map", "0:a:0", "-vn", "-map_metadata", "-1")
-	args = append(args, buildFFmpegMetadataArgs(song)...)
+	args = append(args, buildFFmpegMetadataArgs(song, lyricsText)...)
 	args = append(args, codecArgs...)
+	if muxFormat == "mp3" {
+		args = append(args, "-id3v2_version", "3")
+	}
 	args = append(args, "-f", muxFormat, tmpPath)
 
 	cmd := exec.CommandContext(r.Context(), "ffmpeg", args...)
@@ -230,7 +338,7 @@ func selectLossyCopyProfile(song *db.SongRecord) (muxFormat string, codecArgs []
 	}
 }
 
-func buildFFmpegMetadataArgs(song *db.SongRecord) []string {
+func buildFFmpegMetadataArgs(song *db.SongRecord, lyricsText string) []string {
 	var args []string
 	add := func(k, v string) {
 		if v = strings.TrimSpace(v); v != "" {
@@ -251,6 +359,7 @@ func buildFFmpegMetadataArgs(song *db.SongRecord) []string {
 		add("date", strconv.Itoa(song.Year))
 	}
 	add("genre", song.Genre)
+	add("LYRICS", lyricsText)
 	return args
 }
 

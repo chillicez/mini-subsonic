@@ -265,6 +265,7 @@ func NormalizeTranscode(cfg *Config) {
 	if cfg.TranscodeBitRate <= 0 {
 		cfg.TranscodeBitRate = 128
 	}
+
 }
 
 // ParseScanInterval parses ScanInterval into a time.Duration.

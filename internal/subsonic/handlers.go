@@ -115,16 +115,15 @@ func (s *Server) handleGetArtist(w http.ResponseWriter, r *http.Request) {
 		outAlbums = append(outAlbums, toAlbumID3(a))
 	}
 	s.enrichAlbumsID3(user, outAlbums)
-	artStarred, _ := s.store.GetStarredKeyMap(user, "artist")
-	artRatings, _ := s.store.GetRatingsKeyMap(user, "artist")
-	artKey := db.ArtistMetaKey(artist.Name)
+	artStarred, _ := s.store.GetStarredIDMap(user, "artist")
+	artRatings, _ := s.store.GetRatingsIDMap(user, "artist")
 	resp := okResponse()
 	resp.Artist = &ArtistWithAlbumsID3{
 		ID:         formatArtistID(artist.ID),
 		Name:       artist.Name,
 		AlbumCount: artist.AlbumCount,
-		Starred:    artStarred[artKey],
-		UserRating: artRatings[artKey],
+		Starred:    artStarred[artist.ID],
+		UserRating: artRatings[artist.ID],
 		Album:      outAlbums,
 	}
 	s.writeResponse(w, r, resp)
@@ -158,9 +157,8 @@ func (s *Server) handleGetAlbum(w http.ResponseWriter, r *http.Request) {
 		outSongs = append(outSongs, s.toChild(sg, coverID, whitelisted))
 	}
 	s.enrichSongChildren(user, outSongs)
-	albStarred, _ := s.store.GetStarredKeyMap(user, "album")
-	albRatings, _ := s.store.GetRatingsKeyMap(user, "album")
-	albKey := db.AlbumMetaKey(album.Name, album.ArtistName, album.Year)
+	albStarred, _ := s.store.GetStarredIDMap(user, "album")
+	albRatings, _ := s.store.GetRatingsIDMap(user, "album")
 	resp := okResponse()
 	resp.Album = &AlbumWithSongsID3{
 		ID:         formatAlbumID(album.ID),
@@ -173,8 +171,8 @@ func (s *Server) handleGetAlbum(w http.ResponseWriter, r *http.Request) {
 		Year:       album.Year,
 		Genre:      album.Genre,
 		Created:    album.CreatedAt,
-		Starred:    albStarred[albKey],
-		UserRating: albRatings[albKey],
+		Starred:    albStarred[album.ID],
+		UserRating: albRatings[album.ID],
 		Song:       outSongs,
 	}
 	s.writeResponse(w, r, resp)

@@ -1,5 +1,29 @@
 # Changelog
 
+## v0.8.1 (2026-12-17)
+
+### 中文
+- **`user.db` 代理主键与四级自愈匹配**：
+  - `user.db` 升级为内部不可变代理主键（`track_uid` / `album_uid` / `artist_uid`）加实体注册表（`user_tracks` / `user_albums` / `user_artists`），`library.db` 仅保存客观抽样内容指纹 `content_fp`（每文件 192KB 抽样哈希，CUE 分轨结合 `cue_index` 与起止时长派生）与可选 `mbid`。
+  - 匹配按 `mbid` → `content_fp` → `(rel_path, cue_index)` → Unicode NFKC 规范化元数据 + 时长（±2s，仅唯一匹配时绑定）四级级联执行，并在路径移动或标签修改后自动自愈刷新信号，彻底消除同名曲/多碟/版本撞键与改标签断链问题。
+- **`/rest/download` 自动嵌入歌词（`LYRICS` 标签）**：
+  - 单轨文件下载时若同目录存在匹配的外置 `.lrc`，自动通过 `ffmpeg -c copy` 在临时文件中无损写入 `LYRICS` 标签后发送（不修改原文件）。
+  - CUE 整轨切片导出（无损 FLAC / 有损流复制）时，自动将容器内匹配的 `*track%02d*lyrics*`（如 `Cue_track01_lyrics`）或外置 `.lrc` 写入 `LYRICS` 标签，并自动换算 `[offset:±ms]`。
+- **网络切换平滑转码衔接（Smooth Switch）**：
+  - 当移动设备在白名单 IP（如家庭 Wi-Fi）与非白名单 IP（如 4G/5G）间切换时，采用平滑方式切换：对 `Range > 0` 断点续传保持直出、为直出与转码分别输出独立强 `ETag` 防止缓存混写，并按 `(user, client, song_id)` 维护 5 分钟短时粘滞（兼容 Symfonium 多轨预缓存），确保已开始/预缓存曲目不断播、不错轨，后续新曲目自动切换为目标转码策略。
+
+### English
+- **Surrogate UID Registry & 4-Level Self-Healing in `user.db`**:
+  - Upgraded `user.db` to immutable internal UIDs (`track_uid` / `album_uid` / `artist_uid`) backed by `user_tracks` / `user_albums` / `user_artists`; `library.db` stores only objective 192KB sampled content fingerprints (`content_fp`, plus CUE slice signatures) and optional `mbid`.
+  - Matches tracks via `mbid` → `content_fp` → `(rel_path, cue_index)` → unique Unicode NFKC normalized metadata + duration (±2s) with automatic self-healing on path moves or tag edits, preventing key collisions and broken links.
+- **Automatic `LYRICS` Embedding in `/rest/download`**:
+  - Single-track downloads with a matching external `.lrc` are losslessly remuxed (`ffmpeg -c copy`) with the normalized `LYRICS` tag in a temporary copy (source files untouched).
+  - CUE-split downloads embed matching container `*track%02d*lyrics*` tags (e.g. `Cue_track01_lyrics`) or external `.lrc` as `LYRICS` with `[offset:±ms]` normalized.
+- **Smooth IP-Switch Handling**:
+  - When mobile clients switch between whitelisted (Wi-Fi) and non-whitelisted (cellular) IPs, in-progress and pre-cached tracks finish smoothly via `Range > 0` direct continuation, distinct strong `ETag` isolation (`"raw-..."` vs `"tx-..."`), and a 5-minute per-`(user, client, song_id)` sticky session, while newly requested tracks switch cleanly to the new IP's transcoding policy.
+
+---
+
 ## v0.8 (2026-12-17)
 
 ### 中文

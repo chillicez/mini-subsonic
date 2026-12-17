@@ -167,14 +167,14 @@ func (s *Store) GetSongByID(id int64) (*SongRecord, error) {
 		SELECT id, album_id, artist_id, source_path, cue_index, track_no, disc_no,
 		       title, artist, album, album_artist, year, genre,
 		       duration_sec, start_sec, end_sec, is_cue_track,
-		       suffix, bit_rate, sample_rate, channels, size_bytes, content_type, file_mtime, created_at
+		       suffix, bit_rate, sample_rate, channels, size_bytes, content_type, file_mtime, created_at, content_fp, mbid
 		FROM songs
 		WHERE id = ?
 	`, id).Scan(
 		&rec.ID, &rec.AlbumID, &rec.ArtistID, &rec.SourcePath, &rec.CueIndex, &rec.TrackNo, &rec.DiscNo,
 		&rec.Title, &rec.Artist, &rec.Album, &rec.AlbumArtist, &rec.Year, &rec.Genre,
 		&rec.DurationSec, &rec.StartSec, &rec.EndSec, &isCue,
-		&rec.Suffix, &rec.BitRate, &rec.SampleRate, &rec.Channels, &rec.SizeBytes, &rec.ContentType, &rec.FileMtime, &rec.CreatedAt,
+		&rec.Suffix, &rec.BitRate, &rec.SampleRate, &rec.Channels, &rec.SizeBytes, &rec.ContentType, &rec.FileMtime, &rec.CreatedAt, &rec.ContentFP, &rec.MBID,
 	)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -261,7 +261,7 @@ func (s *Store) SearchSongs(query string, limit, offset int) ([]SongRecord, erro
 		SELECT id, album_id, artist_id, source_path, cue_index, track_no, disc_no,
 		       title, artist, album, album_artist, year, genre,
 		       duration_sec, start_sec, end_sec, is_cue_track,
-		       suffix, bit_rate, sample_rate, channels, size_bytes, content_type, file_mtime, created_at
+		       suffix, bit_rate, sample_rate, channels, size_bytes, content_type, file_mtime, created_at, content_fp, mbid
 		FROM songs
 		WHERE title LIKE ? ESCAPE '\' COLLATE NOCASE
 		   OR artist LIKE ? ESCAPE '\' COLLATE NOCASE
@@ -282,7 +282,7 @@ func (s *Store) SearchSongs(query string, limit, offset int) ([]SongRecord, erro
 			&rec.ID, &rec.AlbumID, &rec.ArtistID, &rec.SourcePath, &rec.CueIndex, &rec.TrackNo, &rec.DiscNo,
 			&rec.Title, &rec.Artist, &rec.Album, &rec.AlbumArtist, &rec.Year, &rec.Genre,
 			&rec.DurationSec, &rec.StartSec, &rec.EndSec, &isCue,
-			&rec.Suffix, &rec.BitRate, &rec.SampleRate, &rec.Channels, &rec.SizeBytes, &rec.ContentType, &rec.FileMtime, &rec.CreatedAt,
+			&rec.Suffix, &rec.BitRate, &rec.SampleRate, &rec.Channels, &rec.SizeBytes, &rec.ContentType, &rec.FileMtime, &rec.CreatedAt, &rec.ContentFP, &rec.MBID,
 		); err != nil {
 			return nil, err
 		}
@@ -446,7 +446,7 @@ func (s *Store) ListSongsByGenre(genre string, limit, offset int) ([]SongRecord,
 		SELECT id, album_id, artist_id, source_path, cue_index, track_no, disc_no,
 		       title, artist, album, album_artist, year, genre,
 		       duration_sec, start_sec, end_sec, is_cue_track,
-		       suffix, bit_rate, sample_rate, channels, size_bytes, content_type, file_mtime, created_at
+		       suffix, bit_rate, sample_rate, channels, size_bytes, content_type, file_mtime, created_at, content_fp, mbid
 		FROM songs
 		WHERE LOWER(genre) = LOWER(?)
 		ORDER BY album_id ASC, disc_no ASC, track_no ASC
@@ -484,7 +484,7 @@ func (s *Store) ListRandomSongs(size int, genre string, fromYear, toYear int) ([
 		SELECT id, album_id, artist_id, source_path, cue_index, track_no, disc_no,
 		       title, artist, album, album_artist, year, genre,
 		       duration_sec, start_sec, end_sec, is_cue_track,
-		       suffix, bit_rate, sample_rate, channels, size_bytes, content_type, file_mtime, created_at
+		       suffix, bit_rate, sample_rate, channels, size_bytes, content_type, file_mtime, created_at, content_fp, mbid
 		FROM songs
 	`
 	if len(where) > 0 {
@@ -510,7 +510,7 @@ func scanSongs(rows *sql.Rows) ([]SongRecord, error) {
 			&rec.ID, &rec.AlbumID, &rec.ArtistID, &rec.SourcePath, &rec.CueIndex, &rec.TrackNo, &rec.DiscNo,
 			&rec.Title, &rec.Artist, &rec.Album, &rec.AlbumArtist, &rec.Year, &rec.Genre,
 			&rec.DurationSec, &rec.StartSec, &rec.EndSec, &isCue,
-			&rec.Suffix, &rec.BitRate, &rec.SampleRate, &rec.Channels, &rec.SizeBytes, &rec.ContentType, &rec.FileMtime, &rec.CreatedAt,
+			&rec.Suffix, &rec.BitRate, &rec.SampleRate, &rec.Channels, &rec.SizeBytes, &rec.ContentType, &rec.FileMtime, &rec.CreatedAt, &rec.ContentFP, &rec.MBID,
 		); err != nil {
 			return nil, err
 		}
@@ -533,7 +533,7 @@ func (s *Store) FindSongByArtistTitle(artist, title string) (*SongRecord, error)
 			SELECT id, album_id, artist_id, source_path, cue_index, track_no, disc_no,
 			       title, artist, album, album_artist, year, genre,
 			       duration_sec, start_sec, end_sec, is_cue_track,
-			       suffix, bit_rate, sample_rate, channels, size_bytes, content_type, file_mtime, created_at
+			       suffix, bit_rate, sample_rate, channels, size_bytes, content_type, file_mtime, created_at, content_fp, mbid
 			FROM songs
 			WHERE LOWER(title) = LOWER(?) AND LOWER(artist) = LOWER(?)
 			LIMIT 1
@@ -543,7 +543,7 @@ func (s *Store) FindSongByArtistTitle(artist, title string) (*SongRecord, error)
 			SELECT id, album_id, artist_id, source_path, cue_index, track_no, disc_no,
 			       title, artist, album, album_artist, year, genre,
 			       duration_sec, start_sec, end_sec, is_cue_track,
-			       suffix, bit_rate, sample_rate, channels, size_bytes, content_type, file_mtime, created_at
+			       suffix, bit_rate, sample_rate, channels, size_bytes, content_type, file_mtime, created_at, content_fp, mbid
 			FROM songs
 			WHERE LOWER(title) = LOWER(?)
 			LIMIT 1
@@ -555,7 +555,7 @@ func (s *Store) FindSongByArtistTitle(artist, title string) (*SongRecord, error)
 		&rec.ID, &rec.AlbumID, &rec.ArtistID, &rec.SourcePath, &rec.CueIndex, &rec.TrackNo, &rec.DiscNo,
 		&rec.Title, &rec.Artist, &rec.Album, &rec.AlbumArtist, &rec.Year, &rec.Genre,
 		&rec.DurationSec, &rec.StartSec, &rec.EndSec, &isCue,
-		&rec.Suffix, &rec.BitRate, &rec.SampleRate, &rec.Channels, &rec.SizeBytes, &rec.ContentType, &rec.FileMtime, &rec.CreatedAt,
+		&rec.Suffix, &rec.BitRate, &rec.SampleRate, &rec.Channels, &rec.SizeBytes, &rec.ContentType, &rec.FileMtime, &rec.CreatedAt, &rec.ContentFP, &rec.MBID,
 	)
 	if err == sql.ErrNoRows {
 		return nil, nil

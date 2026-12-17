@@ -19,14 +19,6 @@ type PlaylistRecord struct {
 	Songs        []SongRecord
 }
 
-type playlistSongEntry struct {
-	songKey string
-	title   string
-	album   string
-	artist  string
-	year    int
-}
-
 func (s *Store) ListPlaylists(username string) ([]PlaylistRecord, error) {
 	rows, err := s.UserDB.Query(`
 		SELECT id, username, name, comment, is_public, created_at, changed_at
@@ -49,25 +41,22 @@ func (s *Store) ListPlaylists(username string) ([]PlaylistRecord, error) {
 		r.Public = pub != 0
 		out = append(out, r)
 	}
-	if err := rows.Err(); err != nil {
+	if err := rows.Err(); err != nil || len(out) == 0 {
 		return nil, err
 	}
-	if len(out) == 0 {
-		return nil, nil
-	}
 
-	songByKey, err := s.loadSongIndexByMetaKey()
+	_, uidToSong, err := s.resolveLibraryTracks()
 	if err != nil {
 		return nil, err
 	}
 
 	for i := range out {
-		entries, err := s.loadPlaylistSongKeys(out[i].ID)
+		uids, err := s.loadPlaylistTrackUIDs(out[i].ID)
 		if err != nil {
 			return nil, err
 		}
-		for _, e := range entries {
-			if sg, ok := songByKey[e.songKey]; ok {
+		for _, uid := range uids {
+			if sg, ok := uidToSong[uid]; ok {
 				if out[i].CoverAlbumID == 0 {
 					out[i].CoverAlbumID = sg.AlbumID
 				}
@@ -95,18 +84,18 @@ func (s *Store) GetPlaylist(id int64) (*PlaylistRecord, error) {
 	}
 	r.Public = pub != 0
 
-	entries, err := s.loadPlaylistSongKeys(r.ID)
+	uids, err := s.loadPlaylistTrackUIDs(r.ID)
 	if err != nil {
 		return nil, err
 	}
-	if len(entries) > 0 {
-		songByKey, err := s.loadSongIndexByMetaKey()
+	if len(uids) > 0 {
+		_, uidToSong, err := s.resolveLibraryTracks()
 		if err != nil {
 			return nil, err
 		}
-		r.Songs = make([]SongRecord, 0, len(entries))
-		for _, e := range entries {
-			if sg, ok := songByKey[e.songKey]; ok {
+		r.Songs = make([]SongRecord, 0, len(uids))
+		for _, uid := range uids {
+			if sg, ok := uidToSong[uid]; ok {
 				if r.CoverAlbumID == 0 {
 					r.CoverAlbumID = sg.AlbumID
 				}
@@ -121,7 +110,7 @@ func (s *Store) GetPlaylist(id int64) (*PlaylistRecord, error) {
 
 func (s *Store) CreatePlaylist(username, name string, songIDs []int64) (*PlaylistRecord, error) {
 	now := time.Now().UTC().Format(time.RFC3339)
-	entries, err := s.resolveSongEntries(songIDs)
+	uids, err := s.resolveSongIDsToUIDs(songIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -143,7 +132,7 @@ func (s *Store) CreatePlaylist(username, name string, songIDs []int64) (*Playlis
 	if err != nil {
 		return nil, err
 	}
-	if err := insertPlaylistEntriesTx(tx, plID, entries); err != nil {
+	if err := insertPlaylistUIDsTx(tx, plID, uids); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -157,7 +146,7 @@ func (s *Store) ReplacePlaylistSongs(id int64, name string, songIDs []int64) (*P
 	if err != nil || existing == nil {
 		return nil, err
 	}
-	entries, err := s.resolveSongEntries(songIDs)
+	uids, err := s.resolveSongIDsToUIDs(songIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -175,10 +164,10 @@ func (s *Store) ReplacePlaylistSongs(id int64, name string, songIDs []int64) (*P
 	if _, err := tx.Exec(`UPDATE playlists SET name = ?, changed_at = ? WHERE id = ?`, name, now, id); err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec(`DELETE FROM playlist_songs WHERE playlist_id = ?`, id); err != nil {
+	if _, err := tx.Exec(`DELETE FROM playlist_songs_v2 WHERE playlist_id = ?`, id); err != nil {
 		return nil, err
 	}
-	if err := insertPlaylistEntriesTx(tx, id, entries); err != nil {
+	if err := insertPlaylistUIDsTx(tx, id, uids); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -209,16 +198,15 @@ func (s *Store) UpdatePlaylist(id int64, name, comment *string, public *bool, ad
 		newPublic = *public
 	}
 
-	curEntries, err := s.loadPlaylistSongKeys(id)
+	curUIDs, err := s.loadPlaylistTrackUIDs(id)
 	if err != nil {
 		return false, err
 	}
-	addEntries, err := s.resolveSongEntries(addSongIDs)
+	addUIDs, err := s.resolveSongIDsToUIDs(addSongIDs)
 	if err != nil {
 		return false, err
 	}
 
-	// Build remove index set (0-based into current visible/stored order).
 	removeSet := make(map[int]bool, len(removeIndices))
 	for _, idx := range removeIndices {
 		if idx >= 0 {
@@ -226,13 +214,13 @@ func (s *Store) UpdatePlaylist(id int64, name, comment *string, public *bool, ad
 		}
 	}
 
-	nextEntries := make([]playlistSongEntry, 0, len(curEntries)+len(addEntries))
-	for idx, e := range curEntries {
+	nextUIDs := make([]string, 0, len(curUIDs)+len(addUIDs))
+	for idx, uid := range curUIDs {
 		if !removeSet[idx] {
-			nextEntries = append(nextEntries, e)
+			nextUIDs = append(nextUIDs, uid)
 		}
 	}
-	nextEntries = append(nextEntries, addEntries...)
+	nextUIDs = append(nextUIDs, addUIDs...)
 
 	now := time.Now().UTC().Format(time.RFC3339)
 	pubInt := 0
@@ -252,11 +240,11 @@ func (s *Store) UpdatePlaylist(id int64, name, comment *string, public *bool, ad
 	`, newName, newComment, pubInt, now, id); err != nil {
 		return false, err
 	}
-	if len(removeIndices) > 0 || len(addEntries) > 0 {
-		if _, err := tx.Exec(`DELETE FROM playlist_songs WHERE playlist_id = ?`, id); err != nil {
+	if len(removeIndices) > 0 || len(addUIDs) > 0 {
+		if _, err := tx.Exec(`DELETE FROM playlist_songs_v2 WHERE playlist_id = ?`, id); err != nil {
 			return false, err
 		}
-		if err := insertPlaylistEntriesTx(tx, id, nextEntries); err != nil {
+		if err := insertPlaylistUIDsTx(tx, id, nextUIDs); err != nil {
 			return false, err
 		}
 	}
@@ -271,34 +259,35 @@ func (s *Store) DeletePlaylist(id int64) error {
 	return err
 }
 
-func (s *Store) loadPlaylistSongKeys(playlistID int64) ([]playlistSongEntry, error) {
+func (s *Store) loadPlaylistTrackUIDs(playlistID int64) ([]string, error) {
 	rows, err := s.UserDB.Query(`
-		SELECT song_key, title, album, artist, year
-		FROM playlist_songs
-		WHERE playlist_id = ?
-		ORDER BY position ASC
+		SELECT track_uid FROM playlist_songs_v2 WHERE playlist_id = ? ORDER BY position ASC
 	`, playlistID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	var out []playlistSongEntry
+	var out []string
 	for rows.Next() {
-		var e playlistSongEntry
-		if err := rows.Scan(&e.songKey, &e.title, &e.album, &e.artist, &e.year); err != nil {
+		var uid string
+		if err := rows.Scan(&uid); err != nil {
 			return nil, err
 		}
-		out = append(out, e)
+		out = append(out, uid)
 	}
 	return out, rows.Err()
 }
 
-func (s *Store) resolveSongEntries(songIDs []int64) ([]playlistSongEntry, error) {
+func (s *Store) resolveSongIDsToUIDs(songIDs []int64) ([]string, error) {
 	if len(songIDs) == 0 {
 		return nil, nil
 	}
-	out := make([]playlistSongEntry, 0, len(songIDs))
+	idx, err := s.loadUserTrackIndex()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(songIDs))
 	for _, id := range songIDs {
 		sg, err := s.GetSongByID(id)
 		if err != nil {
@@ -307,32 +296,28 @@ func (s *Store) resolveSongEntries(songIDs []int64) ([]playlistSongEntry, error)
 		if sg == nil {
 			continue
 		}
-		out = append(out, playlistSongEntry{
-			songKey: SongMetaKey(sg.Title, sg.Album, sg.Artist, sg.Year),
-			title:   sg.Title,
-			album:   sg.Album,
-			artist:  sg.Artist,
-			year:    sg.Year,
-		})
+		uid, err := s.resolveTrackUIDWithIndex(idx, *sg, true)
+		if err != nil {
+			return nil, err
+		}
+		if uid != "" {
+			out = append(out, uid)
+		}
 	}
 	return out, nil
 }
 
-func insertPlaylistEntriesTx(tx *sql.Tx, playlistID int64, entries []playlistSongEntry) error {
-	if len(entries) == 0 {
+func insertPlaylistUIDsTx(tx *sql.Tx, playlistID int64, uids []string) error {
+	if len(uids) == 0 {
 		return nil
 	}
-	stmt, err := tx.Prepare(`
-		INSERT INTO playlist_songs (playlist_id, position, song_key, title, album, artist, year)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
-	`)
+	stmt, err := tx.Prepare(`INSERT INTO playlist_songs_v2 (playlist_id, position, track_uid) VALUES (?, ?, ?)`)
 	if err != nil {
 		return err
 	}
 	defer stmt.Close()
-
-	for pos, e := range entries {
-		if _, err := stmt.Exec(playlistID, pos, e.songKey, e.title, e.album, e.artist, e.year); err != nil {
+	for pos, uid := range uids {
+		if _, err := stmt.Exec(playlistID, pos, uid); err != nil {
 			return err
 		}
 	}

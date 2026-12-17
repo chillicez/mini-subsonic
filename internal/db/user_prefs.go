@@ -3,30 +3,9 @@ package db
 import (
 	"log/slog"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 )
-
-// SongMetaKey computes a path-independent identity key for a track from (title, album, artist, year).
-func SongMetaKey(title, album, artist string, year int) string {
-	return strings.ToLower(strings.TrimSpace(title)) + "\x00" +
-		strings.ToLower(strings.TrimSpace(album)) + "\x00" +
-		strings.ToLower(strings.TrimSpace(artist)) + "\x00" +
-		strconv.Itoa(year)
-}
-
-// AlbumMetaKey computes a path-independent identity key for an album from (name, artist, year).
-func AlbumMetaKey(name, artistName string, year int) string {
-	return strings.ToLower(strings.TrimSpace(name)) + "\x00" +
-		strings.ToLower(strings.TrimSpace(artistName)) + "\x00" +
-		strconv.Itoa(year)
-}
-
-// ArtistMetaKey computes a path-independent identity key for an artist from name.
-func ArtistMetaKey(name string) string {
-	return strings.ToLower(strings.TrimSpace(name))
-}
 
 type BookmarkRecord struct {
 	Username   string
@@ -46,46 +25,42 @@ type PlayStat struct {
 
 func (s *Store) UpsertBookmark(username string, songID, positionMs int64, comment string) error {
 	sg, err := s.GetSongByID(songID)
+	if err != nil || sg == nil {
+		return err
+	}
+	uid, err := s.ResolveOrCreateTrackUID(*sg, true)
 	if err != nil {
 		return err
 	}
-	if sg == nil {
-		return nil
-	}
-	key := SongMetaKey(sg.Title, sg.Album, sg.Artist, sg.Year)
 	now := time.Now().UTC().Format(time.RFC3339)
 	_, err = s.UserDB.Exec(`
-		INSERT INTO bookmarks (username, song_key, title, album, artist, year, position_ms, comment, created_at, changed_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(username, song_key) DO UPDATE SET
-			title       = excluded.title,
-			album       = excluded.album,
-			artist      = excluded.artist,
-			year        = excluded.year,
+		INSERT INTO bookmarks_v2 (username, track_uid, position_ms, comment, created_at, changed_at)
+		VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(username, track_uid) DO UPDATE SET
 			position_ms = excluded.position_ms,
 			comment     = excluded.comment,
 			changed_at  = excluded.changed_at
-	`, username, key, sg.Title, sg.Album, sg.Artist, sg.Year, positionMs, comment, now, now)
+	`, username, uid, positionMs, comment, now, now)
 	return err
 }
 
 func (s *Store) DeleteBookmark(username string, songID int64) error {
 	sg, err := s.GetSongByID(songID)
-	if err != nil {
+	if err != nil || sg == nil {
 		return err
 	}
-	if sg == nil {
-		return nil
+	uid, err := s.ResolveOrCreateTrackUID(*sg, false)
+	if err != nil || uid == "" {
+		return err
 	}
-	key := SongMetaKey(sg.Title, sg.Album, sg.Artist, sg.Year)
-	_, err = s.UserDB.Exec(`DELETE FROM bookmarks WHERE username = ? AND song_key = ?`, username, key)
+	_, err = s.UserDB.Exec(`DELETE FROM bookmarks_v2 WHERE username = ? AND track_uid = ?`, username, uid)
 	return err
 }
 
 func (s *Store) ListBookmarks(username string) ([]BookmarkRecord, error) {
 	rows, err := s.UserDB.Query(`
-		SELECT username, song_key, position_ms, comment, created_at, changed_at
-		FROM bookmarks
+		SELECT username, track_uid, position_ms, comment, created_at, changed_at
+		FROM bookmarks_v2
 		WHERE username = ?
 		ORDER BY changed_at DESC
 	`, username)
@@ -96,7 +71,7 @@ func (s *Store) ListBookmarks(username string) ([]BookmarkRecord, error) {
 
 	type rawBM struct {
 		username   string
-		songKey    string
+		trackUID   string
 		positionMs int64
 		comment    string
 		createdAt  string
@@ -105,25 +80,22 @@ func (s *Store) ListBookmarks(username string) ([]BookmarkRecord, error) {
 	var rawList []rawBM
 	for rows.Next() {
 		var r rawBM
-		if err := rows.Scan(&r.username, &r.songKey, &r.positionMs, &r.comment, &r.createdAt, &r.changedAt); err != nil {
+		if err := rows.Scan(&r.username, &r.trackUID, &r.positionMs, &r.comment, &r.createdAt, &r.changedAt); err != nil {
 			return nil, err
 		}
 		rawList = append(rawList, r)
 	}
-	if err := rows.Err(); err != nil {
+	if err := rows.Err(); err != nil || len(rawList) == 0 {
 		return nil, err
 	}
-	if len(rawList) == 0 {
-		return nil, nil
-	}
 
-	songByKey, err := s.loadSongIndexByMetaKey()
+	_, uidToSong, err := s.resolveLibraryTracks()
 	if err != nil {
 		return nil, err
 	}
 	out := make([]BookmarkRecord, 0, len(rawList))
 	for _, r := range rawList {
-		sg, ok := songByKey[r.songKey]
+		sg, ok := uidToSong[r.trackUID]
 		if !ok {
 			continue
 		}
@@ -140,10 +112,57 @@ func (s *Store) ListBookmarks(username string) ([]BookmarkRecord, error) {
 	return out, nil
 }
 
+func (s *Store) resolveItemUID(itemType string, id int64, create bool) (string, error) {
+	switch itemType {
+	case "song":
+		sg, err := s.GetSongByID(id)
+		if err != nil || sg == nil {
+			return "", err
+		}
+		return s.ResolveOrCreateTrackUID(*sg, create)
+	case "album":
+		al, err := s.GetAlbumByID(id)
+		if err != nil || al == nil {
+			return "", err
+		}
+		idx, err := s.loadUserAlbumIndex()
+		if err != nil {
+			return "", err
+		}
+		return s.resolveAlbumUIDWithIndex(idx, *al, create)
+	case "artist":
+		ar, err := s.GetArtistByID(id)
+		if err != nil || ar == nil {
+			return "", err
+		}
+		idx, err := s.loadUserArtistIndex()
+		if err != nil {
+			return "", err
+		}
+		return s.resolveArtistUIDWithIndex(idx, *ar, create)
+	default:
+		return "", nil
+	}
+}
+
 func (s *Store) StarItems(username, itemType string, ids []int64) error {
 	if len(ids) == 0 {
 		return nil
 	}
+	var uids []string
+	for _, id := range ids {
+		uid, err := s.resolveItemUID(itemType, id, true)
+		if err != nil {
+			return err
+		}
+		if uid != "" {
+			uids = append(uids, uid)
+		}
+	}
+	if len(uids) == 0 {
+		return nil
+	}
+
 	now := time.Now().UTC().Format(time.RFC3339)
 	tx, err := s.UserDB.Begin()
 	if err != nil {
@@ -152,29 +171,17 @@ func (s *Store) StarItems(username, itemType string, ids []int64) error {
 	defer tx.Rollback()
 
 	stmt, err := tx.Prepare(`
-		INSERT INTO starred (username, item_type, item_key, title, album, artist, year, starred_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(username, item_type, item_key) DO UPDATE SET
-			title      = excluded.title,
-			album      = excluded.album,
-			artist     = excluded.artist,
-			year       = excluded.year,
-			starred_at = excluded.starred_at
+		INSERT INTO starred_v2 (username, item_type, item_uid, starred_at)
+		VALUES (?, ?, ?, ?)
+		ON CONFLICT(username, item_type, item_uid) DO UPDATE SET starred_at = excluded.starred_at
 	`)
 	if err != nil {
 		return err
 	}
 	defer stmt.Close()
 
-	for _, id := range ids {
-		key, title, album, artist, year, ok, err := s.resolveItemMeta(itemType, id)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			continue
-		}
-		if _, err := stmt.Exec(username, itemType, key, title, album, artist, year, now); err != nil {
+	for _, uid := range uids {
+		if _, err := stmt.Exec(username, itemType, uid, now); err != nil {
 			return err
 		}
 	}
@@ -185,27 +192,34 @@ func (s *Store) UnstarItems(username, itemType string, ids []int64) error {
 	if len(ids) == 0 {
 		return nil
 	}
+	var uids []string
+	for _, id := range ids {
+		uid, err := s.resolveItemUID(itemType, id, false)
+		if err != nil {
+			return err
+		}
+		if uid != "" {
+			uids = append(uids, uid)
+		}
+	}
+	if len(uids) == 0 {
+		return nil
+	}
+
 	tx, err := s.UserDB.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 
-	stmt, err := tx.Prepare(`DELETE FROM starred WHERE username = ? AND item_type = ? AND item_key = ?`)
+	stmt, err := tx.Prepare(`DELETE FROM starred_v2 WHERE username = ? AND item_type = ? AND item_uid = ?`)
 	if err != nil {
 		return err
 	}
 	defer stmt.Close()
 
-	for _, id := range ids {
-		key, _, _, _, _, ok, err := s.resolveItemMeta(itemType, id)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			continue
-		}
-		if _, err := stmt.Exec(username, itemType, key); err != nil {
+	for _, uid := range uids {
+		if _, err := stmt.Exec(username, itemType, uid); err != nil {
 			return err
 		}
 	}
@@ -213,14 +227,14 @@ func (s *Store) UnstarItems(username, itemType string, ids []int64) error {
 }
 
 func (s *Store) SetRating(username, itemType string, itemID int64, rating int) error {
-	key, title, album, artist, year, ok, err := s.resolveItemMeta(itemType, itemID)
-	if err != nil || !ok {
+	uid, err := s.resolveItemUID(itemType, itemID, rating > 0)
+	if err != nil || uid == "" {
 		return err
 	}
 	if rating <= 0 {
 		_, err := s.UserDB.Exec(
-			`DELETE FROM ratings WHERE username = ? AND item_type = ? AND item_key = ?`,
-			username, itemType, key,
+			`DELETE FROM ratings_v2 WHERE username = ? AND item_type = ? AND item_uid = ?`,
+			username, itemType, uid,
 		)
 		return err
 	}
@@ -229,23 +243,18 @@ func (s *Store) SetRating(username, itemType string, itemID int64, rating int) e
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	_, err = s.UserDB.Exec(`
-		INSERT INTO ratings (username, item_type, item_key, title, album, artist, year, rating, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(username, item_type, item_key) DO UPDATE SET
-			title      = excluded.title,
-			album      = excluded.album,
-			artist     = excluded.artist,
-			year       = excluded.year,
+		INSERT INTO ratings_v2 (username, item_type, item_uid, rating, updated_at)
+		VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT(username, item_type, item_uid) DO UPDATE SET
 			rating     = excluded.rating,
 			updated_at = excluded.updated_at
-	`, username, itemType, key, title, album, artist, year, rating, now)
+	`, username, itemType, uid, rating, now)
 	return err
 }
 
-// GetStarredKeyMap returns map[item_key]starred_at for a user and item_type.
-func (s *Store) GetStarredKeyMap(username, itemType string) (map[string]string, error) {
+func (s *Store) getStarredUIDMap(username, itemType string) (map[string]string, error) {
 	rows, err := s.UserDB.Query(
-		`SELECT item_key, starred_at FROM starred WHERE username = ? AND item_type = ?`,
+		`SELECT item_uid, starred_at FROM starred_v2 WHERE username = ? AND item_type = ?`,
 		username, itemType,
 	)
 	if err != nil {
@@ -255,19 +264,18 @@ func (s *Store) GetStarredKeyMap(username, itemType string) (map[string]string, 
 
 	out := make(map[string]string)
 	for rows.Next() {
-		var key, ts string
-		if err := rows.Scan(&key, &ts); err != nil {
+		var uid, ts string
+		if err := rows.Scan(&uid, &ts); err != nil {
 			return nil, err
 		}
-		out[key] = ts
+		out[uid] = ts
 	}
 	return out, rows.Err()
 }
 
-// GetRatingsKeyMap returns map[item_key]rating for a user and item_type.
-func (s *Store) GetRatingsKeyMap(username, itemType string) (map[string]int, error) {
+func (s *Store) getRatingsUIDMap(username, itemType string) (map[string]int, error) {
 	rows, err := s.UserDB.Query(
-		`SELECT item_key, rating FROM ratings WHERE username = ? AND item_type = ?`,
+		`SELECT item_uid, rating FROM ratings_v2 WHERE username = ? AND item_type = ?`,
 		username, itemType,
 	)
 	if err != nil {
@@ -277,43 +285,19 @@ func (s *Store) GetRatingsKeyMap(username, itemType string) (map[string]int, err
 
 	out := make(map[string]int)
 	for rows.Next() {
-		var key string
+		var uid string
 		var r int
-		if err := rows.Scan(&key, &r); err != nil {
+		if err := rows.Scan(&uid, &r); err != nil {
 			return nil, err
 		}
-		out[key] = r
+		out[uid] = r
 	}
 	return out, rows.Err()
 }
 
-// RecordSongPlay increments play_count and updates first_played_at / last_played_at in user.db.
-func (s *Store) RecordSongPlay(username string, sg SongRecord, playedAt time.Time) error {
-	if playedAt.IsZero() {
-		playedAt = time.Now().UTC()
-	} else {
-		playedAt = playedAt.UTC()
-	}
-	ts := playedAt.Format(time.RFC3339)
-	key := SongMetaKey(sg.Title, sg.Album, sg.Artist, sg.Year)
-	_, err := s.UserDB.Exec(`
-		INSERT INTO play_stats (username, song_key, title, album, artist, year, play_count, first_played_at, last_played_at)
-		VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
-		ON CONFLICT(username, song_key) DO UPDATE SET
-			title          = excluded.title,
-			album          = excluded.album,
-			artist         = excluded.artist,
-			year           = excluded.year,
-			play_count     = play_stats.play_count + 1,
-			last_played_at = CASE WHEN excluded.last_played_at > play_stats.last_played_at THEN excluded.last_played_at ELSE play_stats.last_played_at END
-	`, username, key, sg.Title, sg.Album, sg.Artist, sg.Year, ts, ts)
-	return err
-}
-
-// GetPlayStatsKeyMap returns map[song_key]PlayStat for a user.
-func (s *Store) GetPlayStatsKeyMap(username string) (map[string]PlayStat, error) {
+func (s *Store) getPlayStatsUIDMap(username string) (map[string]PlayStat, error) {
 	rows, err := s.UserDB.Query(
-		`SELECT song_key, play_count, first_played_at, last_played_at FROM play_stats WHERE username = ?`,
+		`SELECT track_uid, play_count, first_played_at, last_played_at FROM play_stats_v2 WHERE username = ?`,
 		username,
 	)
 	if err != nil {
@@ -323,35 +307,122 @@ func (s *Store) GetPlayStatsKeyMap(username string) (map[string]PlayStat, error)
 
 	out := make(map[string]PlayStat)
 	for rows.Next() {
-		var key string
+		var uid string
 		var ps PlayStat
-		if err := rows.Scan(&key, &ps.PlayCount, &ps.FirstPlayedAt, &ps.LastPlayedAt); err != nil {
+		if err := rows.Scan(&uid, &ps.PlayCount, &ps.FirstPlayedAt, &ps.LastPlayedAt); err != nil {
 			return nil, err
 		}
-		out[key] = ps
+		out[uid] = ps
 	}
 	return out, rows.Err()
 }
 
-func (s *Store) ListStarredArtists(username string) ([]ArtistRecord, error) {
-	starredMap, err := s.GetStarredKeyMap(username, "artist")
-	if err != nil || len(starredMap) == 0 {
+// GetStarredIDMap resolves a user's starred items into current library.db IDs -> starred_at.
+func (s *Store) GetStarredIDMap(username, itemType string) (map[int64]string, error) {
+	uidMap, err := s.getStarredUIDMap(username, itemType)
+	if err != nil || len(uidMap) == 0 {
 		return nil, err
 	}
-	rows, err := s.DB.Query(`SELECT id, name, album_count FROM artists`)
+	var idToUID map[int64]string
+	switch itemType {
+	case "song":
+		idToUID, _, err = s.resolveLibraryTracks()
+	case "album":
+		idToUID, _, err = s.resolveLibraryAlbums()
+	case "artist":
+		idToUID, _, err = s.resolveLibraryArtists()
+	default:
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var artists []ArtistRecord
-	for rows.Next() {
-		var a ArtistRecord
-		if err := rows.Scan(&a.ID, &a.Name, &a.AlbumCount); err != nil {
-			return nil, err
+	out := make(map[int64]string, len(uidMap))
+	for id, uid := range idToUID {
+		if ts, ok := uidMap[uid]; ok {
+			out[id] = ts
 		}
-		artists = append(artists, a)
 	}
-	if err := rows.Err(); err != nil {
+	return out, nil
+}
+
+// GetRatingsIDMap resolves a user's ratings into current library.db IDs -> rating.
+func (s *Store) GetRatingsIDMap(username, itemType string) (map[int64]int, error) {
+	uidMap, err := s.getRatingsUIDMap(username, itemType)
+	if err != nil || len(uidMap) == 0 {
+		return nil, err
+	}
+	var idToUID map[int64]string
+	switch itemType {
+	case "song":
+		idToUID, _, err = s.resolveLibraryTracks()
+	case "album":
+		idToUID, _, err = s.resolveLibraryAlbums()
+	case "artist":
+		idToUID, _, err = s.resolveLibraryArtists()
+	default:
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[int64]int, len(uidMap))
+	for id, uid := range idToUID {
+		if r, ok := uidMap[uid]; ok {
+			out[id] = r
+		}
+	}
+	return out, nil
+}
+
+// GetPlayStatsIDMap resolves a user's play stats into current library.db song IDs -> PlayStat.
+func (s *Store) GetPlayStatsIDMap(username string) (map[int64]PlayStat, error) {
+	uidMap, err := s.getPlayStatsUIDMap(username)
+	if err != nil || len(uidMap) == 0 {
+		return nil, err
+	}
+	idToUID, _, err := s.resolveLibraryTracks()
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[int64]PlayStat, len(uidMap))
+	for id, uid := range idToUID {
+		if ps, ok := uidMap[uid]; ok {
+			out[id] = ps
+		}
+	}
+	return out, nil
+}
+
+// RecordSongPlay increments play_count and updates first_played_at / last_played_at in user.db.
+func (s *Store) RecordSongPlay(username string, sg SongRecord, playedAt time.Time) error {
+	uid, err := s.ResolveOrCreateTrackUID(sg, true)
+	if err != nil {
+		return err
+	}
+	if playedAt.IsZero() {
+		playedAt = time.Now().UTC()
+	} else {
+		playedAt = playedAt.UTC()
+	}
+	ts := playedAt.Format(time.RFC3339)
+	_, err = s.UserDB.Exec(`
+		INSERT INTO play_stats_v2 (username, track_uid, play_count, first_played_at, last_played_at)
+		VALUES (?, ?, 1, ?, ?)
+		ON CONFLICT(username, track_uid) DO UPDATE SET
+			play_count     = play_stats_v2.play_count + 1,
+			last_played_at = CASE WHEN excluded.last_played_at > play_stats_v2.last_played_at THEN excluded.last_played_at ELSE play_stats_v2.last_played_at END
+	`, username, uid, ts, ts)
+	return err
+}
+
+func (s *Store) ListStarredArtists(username string) ([]ArtistRecord, error) {
+	uidMap, err := s.getStarredUIDMap(username, "artist")
+	if err != nil || len(uidMap) == 0 {
+		return nil, err
+	}
+	_, uidToArtist, err := s.resolveLibraryArtists()
+	if err != nil {
 		return nil, err
 	}
 	type pair struct {
@@ -359,8 +430,8 @@ func (s *Store) ListStarredArtists(username string) ([]ArtistRecord, error) {
 		ts  string
 	}
 	var matched []pair
-	for _, a := range artists {
-		if ts, ok := starredMap[ArtistMetaKey(a.Name)]; ok {
+	for uid, ts := range uidMap {
+		if a, ok := uidToArtist[uid]; ok {
 			matched = append(matched, pair{rec: a, ts: ts})
 		}
 	}
@@ -378,21 +449,11 @@ func (s *Store) ListStarredArtists(username string) ([]ArtistRecord, error) {
 }
 
 func (s *Store) ListStarredAlbums(username string, limit, offset int) ([]AlbumRecord, error) {
-	starredMap, err := s.GetStarredKeyMap(username, "album")
-	if err != nil || len(starredMap) == 0 {
+	uidMap, err := s.getStarredUIDMap(username, "album")
+	if err != nil || len(uidMap) == 0 {
 		return nil, err
 	}
-	rows, err := s.DB.Query(`
-		SELECT id, artist_id, name, artist_name, dir_path, year, genre,
-		       cover_source_type, cover_source_path, cover_hash,
-		       song_count, duration_sec, created_at
-		FROM albums
-	`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	allAlbums, err := scanAlbums(rows)
+	_, uidToAlbum, err := s.resolveLibraryAlbums()
 	if err != nil {
 		return nil, err
 	}
@@ -401,8 +462,8 @@ func (s *Store) ListStarredAlbums(username string, limit, offset int) ([]AlbumRe
 		ts  string
 	}
 	var matched []pair
-	for _, a := range allAlbums {
-		if ts, ok := starredMap[AlbumMetaKey(a.Name, a.ArtistName, a.Year)]; ok {
+	for uid, ts := range uidMap {
+		if a, ok := uidToAlbum[uid]; ok {
 			matched = append(matched, pair{rec: a, ts: ts})
 		}
 	}
@@ -412,28 +473,15 @@ func (s *Store) ListStarredAlbums(username string, limit, offset int) ([]AlbumRe
 		}
 		return strings.ToLower(matched[i].rec.Name) < strings.ToLower(matched[j].rec.Name)
 	})
-	if offset > 0 {
-		if offset >= len(matched) {
-			return nil, nil
-		}
-		matched = matched[offset:]
-	}
-	if limit > 0 && len(matched) > limit {
-		matched = matched[:limit]
-	}
-	out := make([]AlbumRecord, len(matched))
-	for i, p := range matched {
-		out[i] = p.rec
-	}
-	return out, nil
+	return sliceAlbumPairs(matched, limit, offset, func(p pair) AlbumRecord { return p.rec }), nil
 }
 
 func (s *Store) ListStarredSongs(username string) ([]SongRecord, error) {
-	starredMap, err := s.GetStarredKeyMap(username, "song")
-	if err != nil || len(starredMap) == 0 {
+	uidMap, err := s.getStarredUIDMap(username, "song")
+	if err != nil || len(uidMap) == 0 {
 		return nil, err
 	}
-	songByKey, err := s.loadSongIndexByMetaKey()
+	_, uidToSong, err := s.resolveLibraryTracks()
 	if err != nil {
 		return nil, err
 	}
@@ -442,8 +490,8 @@ func (s *Store) ListStarredSongs(username string) ([]SongRecord, error) {
 		ts  string
 	}
 	var matched []pair
-	for k, ts := range starredMap {
-		if sg, ok := songByKey[k]; ok {
+	for uid, ts := range uidMap {
+		if sg, ok := uidToSong[uid]; ok {
 			matched = append(matched, pair{rec: sg, ts: ts})
 		}
 	}
@@ -460,89 +508,35 @@ func (s *Store) ListStarredSongs(username string) ([]SongRecord, error) {
 	return out, nil
 }
 
-func (s *Store) resolveItemMeta(itemType string, id int64) (key, title, album, artist string, year int, ok bool, err error) {
-	switch itemType {
-	case "song":
-		sg, err := s.GetSongByID(id)
-		if err != nil || sg == nil {
-			return "", "", "", "", 0, false, err
-		}
-		return SongMetaKey(sg.Title, sg.Album, sg.Artist, sg.Year), sg.Title, sg.Album, sg.Artist, sg.Year, true, nil
-	case "album":
-		al, err := s.GetAlbumByID(id)
-		if err != nil || al == nil {
-			return "", "", "", "", 0, false, err
-		}
-		return AlbumMetaKey(al.Name, al.ArtistName, al.Year), "", al.Name, al.ArtistName, al.Year, true, nil
-	case "artist":
-		ar, err := s.GetArtistByID(id)
-		if err != nil || ar == nil {
-			return "", "", "", "", 0, false, err
-		}
-		return ArtistMetaKey(ar.Name), "", "", ar.Name, 0, true, nil
-	default:
-		return "", "", "", "", 0, false, nil
-	}
-}
-
-func (s *Store) loadSongIndexByMetaKey() (map[string]SongRecord, error) {
-	rows, err := s.DB.Query(`
-		SELECT id, album_id, artist_id, source_path, cue_index,
-		       track_no, disc_no, title, artist, album, album_artist,
-		       year, genre, duration_sec, start_sec, end_sec,
-		       is_cue_track, suffix, bit_rate, sample_rate, channels,
-		       size_bytes, content_type, file_mtime, created_at
-		FROM songs
-		ORDER BY id ASC
-	`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	songs, err := scanSongs(rows)
-	if err != nil {
-		return nil, err
-	}
-	out := make(map[string]SongRecord, len(songs))
-	for _, sg := range songs {
-		k := SongMetaKey(sg.Title, sg.Album, sg.Artist, sg.Year)
-		if _, exists := out[k]; !exists {
-			out[k] = sg
-		}
-	}
-	return out, nil
-}
-
-// migrateLegacyUserTables performs a best-effort one-time migration of bookmarks/starred/ratings
-// from older library.db files into the separate user.db keyed by metadata.
+// migrateLegacyUserTables performs a best-effort one-time migration from v0.7/v0.8 tables into *_v2 UID tables.
 func (s *Store) migrateLegacyUserTables() {
-	var userBMCount int
-	if err := s.UserDB.QueryRow(`SELECT COUNT(*) FROM bookmarks`).Scan(&userBMCount); err == nil && userBMCount == 0 {
-		rows, err := s.DB.Query(`
-			SELECT b.username, s.title, s.album, s.artist, s.year, b.position_ms, b.comment, b.created_at, b.changed_at
-			FROM bookmarks b
-			JOIN songs s ON s.id = b.song_id
-		`)
-		if err == nil {
-			migrated := 0
-			for rows.Next() {
-				var u, title, album, artist, comment, createdAt, changedAt string
-				var year int
-				var pos int64
-				if err := rows.Scan(&u, &title, &album, &artist, &year, &pos, &comment, &createdAt, &changedAt); err == nil {
-					key := SongMetaKey(title, album, artist, year)
+	var v2Count int
+	if err := s.UserDB.QueryRow(`SELECT COUNT(*) FROM user_tracks`).Scan(&v2Count); err != nil || v2Count > 0 {
+		return
+	}
+	// Migrate legacy v0.8 user.db bookmarks if present
+	rows, err := s.UserDB.Query(`SELECT username, title, album, artist, year, position_ms, comment, created_at, changed_at FROM bookmarks`)
+	if err == nil {
+		migrated := 0
+		for rows.Next() {
+			var u, title, album, artist, comment, createdAt, changedAt string
+			var year int
+			var pos int64
+			if err := rows.Scan(&u, &title, &album, &artist, &year, &pos, &comment, &createdAt, &changedAt); err == nil {
+				uid, err := s.ResolveOrCreateTrackUID(SongRecord{Title: title, Album: album, Artist: artist, Year: year}, true)
+				if err == nil && uid != "" {
 					if _, err := s.UserDB.Exec(`
-						INSERT OR IGNORE INTO bookmarks (username, song_key, title, album, artist, year, position_ms, comment, created_at, changed_at)
-						VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-					`, u, key, title, album, artist, year, pos, comment, createdAt, changedAt); err == nil {
+						INSERT OR IGNORE INTO bookmarks_v2 (username, track_uid, position_ms, comment, created_at, changed_at)
+						VALUES (?, ?, ?, ?, ?, ?)
+					`, u, uid, pos, comment, createdAt, changedAt); err == nil {
 						migrated++
 					}
 				}
 			}
-			rows.Close()
-			if migrated > 0 {
-				slog.Info("migrated legacy bookmarks to user.db", "count", migrated)
-			}
+		}
+		rows.Close()
+		if migrated > 0 {
+			slog.Info("migrated v1 user.db bookmarks to UID registry", "count", migrated)
 		}
 	}
 }

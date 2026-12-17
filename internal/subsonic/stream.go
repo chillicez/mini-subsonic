@@ -11,9 +11,139 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"mini-subsonic/internal/db"
 )
+
+const (
+	streamStickyTTL            = 5 * time.Minute
+	streamStickyMaxPerClient   = 16
+	streamStickyGlobalMaxItems = 2048
+)
+
+type streamSessionKey struct {
+	user   string
+	client string
+	songID int64
+}
+
+type streamSessionEntry struct {
+	direct     bool
+	reqFormat  string
+	maxBitRate int
+	expiresAt  time.Time
+}
+
+type streamSessionTracker struct {
+	mu    sync.Mutex
+	items map[streamSessionKey]streamSessionEntry
+}
+
+func newStreamSessionTracker() *streamSessionTracker {
+	return &streamSessionTracker{
+		items: make(map[streamSessionKey]streamSessionEntry),
+	}
+}
+
+func (t *streamSessionTracker) Get(user, client string, songID int64, now time.Time) (streamSessionEntry, bool) {
+	if t == nil {
+		return streamSessionEntry{}, false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	k := streamSessionKey{user: user, client: client, songID: songID}
+	e, ok := t.items[k]
+	if !ok {
+		return streamSessionEntry{}, false
+	}
+	if now.After(e.expiresAt) {
+		delete(t.items, k)
+		return streamSessionEntry{}, false
+	}
+	return e, true
+}
+
+func (t *streamSessionTracker) Put(user, client string, songID int64, direct bool, reqFormat string, maxBitRate int, now time.Time) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	k := streamSessionKey{user: user, client: client, songID: songID}
+	t.items[k] = streamSessionEntry{
+		direct:     direct,
+		reqFormat:  reqFormat,
+		maxBitRate: maxBitRate,
+		expiresAt:  now.Add(streamStickyTTL),
+	}
+
+	// Prune expired entries and cap per-(user, client) active tracks (for multi-track pre-caching).
+	var clientKeys []streamSessionKey
+	for ek, ev := range t.items {
+		if now.After(ev.expiresAt) {
+			delete(t.items, ek)
+			continue
+		}
+		if ek.user == user && ek.client == client {
+			clientKeys = append(clientKeys, ek)
+		}
+	}
+	for len(clientKeys) > streamStickyMaxPerClient {
+		oldestIdx := 0
+		for i := 1; i < len(clientKeys); i++ {
+			if t.items[clientKeys[i]].expiresAt.Before(t.items[clientKeys[oldestIdx]].expiresAt) {
+				oldestIdx = i
+			}
+		}
+		delete(t.items, clientKeys[oldestIdx])
+		clientKeys = append(clientKeys[:oldestIdx], clientKeys[oldestIdx+1:]...)
+	}
+	if len(t.items) > streamStickyGlobalMaxItems {
+		var oldestKey streamSessionKey
+		var oldestTime time.Time
+		first := true
+		for ek, ev := range t.items {
+			if first || ev.expiresAt.Before(oldestTime) {
+				oldestKey = ek
+				oldestTime = ev.expiresAt
+				first = false
+			}
+		}
+		if !first {
+			delete(t.items, oldestKey)
+		}
+	}
+}
+
+// hasPositiveByteRange returns true when the request carries a byte Range starting past 0
+// (e.g. "Range: bytes=2097152-"), indicating a mid-track resume or seek on a direct stream.
+func hasPositiveByteRange(r *http.Request) bool {
+	hdr := strings.TrimSpace(r.Header.Get("Range"))
+	if !strings.HasPrefix(strings.ToLower(hdr), "bytes=") {
+		return false
+	}
+	spec := strings.TrimSpace(hdr[6:])
+	if first, _, ok := strings.Cut(spec, ","); ok {
+		spec = strings.TrimSpace(first)
+	}
+	startStr, _, ok := strings.Cut(spec, "-")
+	if !ok || strings.TrimSpace(startStr) == "" {
+		return false
+	}
+	start, err := strconv.ParseInt(strings.TrimSpace(startStr), 10, 64)
+	return err == nil && start > 0
+}
+
+func directFileETag(song *db.SongRecord, size int64, mtime time.Time) string {
+	return fmt.Sprintf(`"raw-%d-%d-%d"`, song.ID, mtime.Unix(), size)
+}
+
+func transcodeStreamETag(song *db.SongRecord, outFormat string, maxBitRate int) string {
+	return fmt.Sprintf(`"tx-%d-%s-%d"`, song.ID, outFormat, maxBitRate)
+}
 
 func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	user := r.FormValue("u")
@@ -44,25 +174,54 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		timeOffset = 0
 	}
 
+	explicitClientParams := reqFormat != "" || maxBitRate > 0
 	whitelisted := s.isWhitelisted(r)
-	if !whitelisted {
-		policyHit := s.shouldTranscodeSong(*song)
-		if reqFormat == "" && maxBitRate == 0 {
-			if policyHit {
-				reqFormat = s.cfg.TranscodeFormat
-				maxBitRate = s.cfg.TranscodeBitRate
-			} else if song.IsCueTrack && !isLosslessSong(*song) {
-				// Lossy CUE mix under lossless-only mode: slice as MP3 preserving source bitrate.
+	positiveRange := hasPositiveByteRange(r)
+	directCapable := !song.IsCueTrack && !strings.EqualFold(song.Suffix, "tak") && timeOffset == 0
+	now := time.Now()
+
+	// Sticky per-(user, client, song_id) session: keeps in-progress or pre-cached tracks
+	// on the same format across Wi-Fi <-> cellular IP switches.
+	stickyHit := false
+	if !explicitClientParams {
+		if sess, ok := s.streamSessions.Get(user, client, song.ID, now); ok {
+			stickyHit = true
+			if sess.direct && directCapable {
+				reqFormat = ""
+				maxBitRate = 0
+			} else {
+				reqFormat = sess.reqFormat
+				maxBitRate = sess.maxBitRate
+			}
+		}
+	}
+
+	if !stickyHit {
+		if !whitelisted {
+			policyHit := s.shouldTranscodeSong(*song)
+			if !explicitClientParams {
+				if policyHit {
+					// Allow mid-track / pre-cached raw byte-range continuation to finish cleanly.
+					if positiveRange && directCapable {
+						reqFormat = ""
+						maxBitRate = 0
+					} else {
+						reqFormat = s.cfg.TranscodeFormat
+						maxBitRate = s.cfg.TranscodeBitRate
+					}
+				} else if song.IsCueTrack && !isLosslessSong(*song) {
+					// Lossy CUE mix under lossless-only mode: slice as MP3 preserving source bitrate.
+					reqFormat = "mp3"
+					maxBitRate = song.BitRate
+				}
+			}
+		} else if (song.IsCueTrack || strings.EqualFold(song.Suffix, "tak")) && !explicitClientParams {
+			if isLosslessSong(*song) {
+				reqFormat = "flac"
+			} else {
 				reqFormat = "mp3"
 				maxBitRate = song.BitRate
 			}
-		}
-	} else if (song.IsCueTrack || strings.EqualFold(song.Suffix, "tak")) && reqFormat == "" && maxBitRate == 0 {
-		if isLosslessSong(*song) {
-			reqFormat = "flac"
-		} else {
-			reqFormat = "mp3"
-			maxBitRate = song.BitRate
 		}
 	}
 
@@ -71,6 +230,11 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		timeOffset > 0 ||
 		(reqFormat != "" && reqFormat != "raw") ||
 		(maxBitRate > 0 && (song.BitRate == 0 || maxBitRate < song.BitRate))
+
+	// Record sticky delivery decision on actual GET requests.
+	if r.Method != http.MethodHead && !explicitClientParams {
+		s.streamSessions.Put(user, client, song.ID, !needsSliceOrTranscode, reqFormat, maxBitRate, now)
+	}
 
 	if !needsSliceOrTranscode {
 		slog.Info("user playback",
@@ -83,13 +247,14 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 			"album", song.Album,
 			"mode", "direct",
 			"whitelisted", whitelisted,
+			"sticky", stickyHit,
 			"format", song.Suffix,
 		)
 		s.serveDirectFile(w, r, song, user)
 		return
 	}
 
-	s.streamWithFFmpeg(w, r, song, user, client, whitelisted, reqFormat, maxBitRate, timeOffset)
+	s.streamWithFFmpeg(w, r, song, user, client, whitelisted, stickyHit, reqFormat, maxBitRate, timeOffset)
 }
 
 func (s *Server) serveDirectFile(w http.ResponseWriter, r *http.Request, song *db.SongRecord, user string) {
@@ -109,10 +274,12 @@ func (s *Server) serveDirectFile(w http.ResponseWriter, r *http.Request, song *d
 	}
 
 	w.Header().Set("Content-Type", song.ContentType)
+	w.Header().Set("ETag", directFileETag(song, st.Size(), st.ModTime()))
+	w.Header().Set("Cache-Control", "private, no-transform")
 	http.ServeContent(w, r, filepath.Base(song.SourcePath), st.ModTime(), f)
 }
 
-func (s *Server) streamWithFFmpeg(w http.ResponseWriter, r *http.Request, song *db.SongRecord, user, client string, whitelisted bool, reqFormat string, maxBitRate int, timeOffset float64) {
+func (s *Server) streamWithFFmpeg(w http.ResponseWriter, r *http.Request, song *db.SongRecord, user, client string, whitelisted, stickyHit bool, reqFormat string, maxBitRate int, timeOffset float64) {
 	if _, err := os.Stat(song.SourcePath); err != nil {
 		slog.Error("playback source file unreadable",
 			"user", user,
@@ -153,10 +320,12 @@ func (s *Server) streamWithFFmpeg(w http.ResponseWriter, r *http.Request, song *
 	}
 
 	outFormat, codecArgs, contentType := selectTranscodeProfile(reqFormat, maxBitRate)
+	etag := transcodeStreamETag(song, outFormat, maxBitRate)
 
 	// HEAD requests only probe headers; do not spawn ffmpeg.
 	if r.Method == http.MethodHead {
 		w.Header().Set("Content-Type", contentType)
+		w.Header().Set("ETag", etag)
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Accept-Ranges", "none")
 		w.WriteHeader(http.StatusOK)
@@ -173,6 +342,7 @@ func (s *Server) streamWithFFmpeg(w http.ResponseWriter, r *http.Request, song *
 		"album", song.Album,
 		"mode", "transcode",
 		"whitelisted", whitelisted,
+		"sticky", stickyHit,
 		"format", outFormat,
 		"bitrate_kbps", maxBitRate,
 		"is_cue", song.IsCueTrack,
@@ -210,6 +380,7 @@ func (s *Server) streamWithFFmpeg(w http.ResponseWriter, r *http.Request, song *
 	}
 
 	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("ETag", etag)
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Accept-Ranges", "none")
 

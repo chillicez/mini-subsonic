@@ -25,11 +25,12 @@ type coverCall struct {
 }
 
 type Server struct {
-	cfg       config.Config
-	store     *db.Store
-	scanMgr   *scanner.Manager
-	whitelist *config.IPWhitelist
-	mux       *http.ServeMux
+	cfg            config.Config
+	store          *db.Store
+	scanMgr        *scanner.Manager
+	whitelist      *config.IPWhitelist
+	streamSessions *streamSessionTracker
+	mux            *http.ServeMux
 
 	coverMu      sync.Mutex
 	coverFlights map[string]*coverCall

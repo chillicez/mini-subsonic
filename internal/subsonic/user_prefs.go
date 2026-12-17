@@ -251,21 +251,24 @@ func (s *Server) enrichSongChildren(user string, items []Child) {
 	if len(items) == 0 {
 		return
 	}
-	starred, _ := s.store.GetStarredKeyMap(user, "song")
-	ratings, _ := s.store.GetRatingsKeyMap(user, "song")
-	stats, _ := s.store.GetPlayStatsKeyMap(user)
+	starred, _ := s.store.GetStarredIDMap(user, "song")
+	ratings, _ := s.store.GetRatingsIDMap(user, "song")
+	stats, _ := s.store.GetPlayStatsIDMap(user)
 	if len(starred) == 0 && len(ratings) == 0 && len(stats) == 0 {
 		return
 	}
 	for i := range items {
-		k := db.SongMetaKey(items[i].Title, items[i].Album, items[i].Artist, items[i].Year)
-		if ts, ok := starred[k]; ok {
+		id, ok := parseIDParam(items[i].ID)
+		if !ok {
+			continue
+		}
+		if ts, ok := starred[id]; ok {
 			items[i].Starred = ts
 		}
-		if rt, ok := ratings[k]; ok {
+		if rt, ok := ratings[id]; ok {
 			items[i].UserRating = rt
 		}
-		if ps, ok := stats[k]; ok {
+		if ps, ok := stats[id]; ok {
 			items[i].PlayCount = ps.PlayCount
 			items[i].Played = ps.LastPlayedAt
 		}
@@ -276,17 +279,20 @@ func (s *Server) enrichAlbumChildren(user string, items []Child) {
 	if len(items) == 0 {
 		return
 	}
-	starred, _ := s.store.GetStarredKeyMap(user, "album")
-	ratings, _ := s.store.GetRatingsKeyMap(user, "album")
+	starred, _ := s.store.GetStarredIDMap(user, "album")
+	ratings, _ := s.store.GetRatingsIDMap(user, "album")
 	if len(starred) == 0 && len(ratings) == 0 {
 		return
 	}
 	for i := range items {
-		k := db.AlbumMetaKey(items[i].Album, items[i].Artist, items[i].Year)
-		if ts, ok := starred[k]; ok {
+		id, ok := parseIDParam(items[i].ID)
+		if !ok {
+			continue
+		}
+		if ts, ok := starred[id]; ok {
 			items[i].Starred = ts
 		}
-		if rt, ok := ratings[k]; ok {
+		if rt, ok := ratings[id]; ok {
 			items[i].UserRating = rt
 		}
 	}
@@ -296,17 +302,20 @@ func (s *Server) enrichAlbumsID3(user string, items []AlbumID3) {
 	if len(items) == 0 {
 		return
 	}
-	starred, _ := s.store.GetStarredKeyMap(user, "album")
-	ratings, _ := s.store.GetRatingsKeyMap(user, "album")
+	starred, _ := s.store.GetStarredIDMap(user, "album")
+	ratings, _ := s.store.GetRatingsIDMap(user, "album")
 	if len(starred) == 0 && len(ratings) == 0 {
 		return
 	}
 	for i := range items {
-		k := db.AlbumMetaKey(items[i].Name, items[i].Artist, items[i].Year)
-		if ts, ok := starred[k]; ok {
+		id, ok := parseIDParam(items[i].ID)
+		if !ok {
+			continue
+		}
+		if ts, ok := starred[id]; ok {
 			items[i].Starred = ts
 		}
-		if rt, ok := ratings[k]; ok {
+		if rt, ok := ratings[id]; ok {
 			items[i].UserRating = rt
 		}
 	}
@@ -316,17 +325,20 @@ func (s *Server) enrichArtistsID3(user string, items []ArtistID3) {
 	if len(items) == 0 {
 		return
 	}
-	starred, _ := s.store.GetStarredKeyMap(user, "artist")
-	ratings, _ := s.store.GetRatingsKeyMap(user, "artist")
+	starred, _ := s.store.GetStarredIDMap(user, "artist")
+	ratings, _ := s.store.GetRatingsIDMap(user, "artist")
 	if len(starred) == 0 && len(ratings) == 0 {
 		return
 	}
 	for i := range items {
-		k := db.ArtistMetaKey(items[i].Name)
-		if ts, ok := starred[k]; ok {
+		id, ok := parseIDParam(items[i].ID)
+		if !ok {
+			continue
+		}
+		if ts, ok := starred[id]; ok {
 			items[i].Starred = ts
 		}
-		if rt, ok := ratings[k]; ok {
+		if rt, ok := ratings[id]; ok {
 			items[i].UserRating = rt
 		}
 	}

@@ -30,6 +30,8 @@ services:
       # 时长大于 X 分钟的有损文件自动匹配同目录多曲目 CUE 拆轨（0 为关闭，默认 30）
       MINI_SUBSONIC_LOSSY_CUE_MIN_MINUTES: 30
       MINI_SUBSONIC_DB_PATH: /data/library.db
+      # 独立用户数据库路径（收藏/评分/书签/播放统计/歌单/播放队列；留空默认同目录 user.db）
+      MINI_SUBSONIC_USER_DB_PATH: /data/user.db
       MINI_SUBSONIC_COVER_CACHE_DIR: /cache/covers
       MINI_SUBSONIC_TRANSCODE_CACHE_DIR: /cache/transcode
       MINI_SUBSONIC_LOG_DIR: /logs

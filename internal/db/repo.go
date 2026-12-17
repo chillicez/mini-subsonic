@@ -49,6 +49,8 @@ type SongRecord struct {
 	ContentType string
 	FileMtime   int64
 	CreatedAt   string
+	ContentFP   string
+	MBID        string
 }
 
 func nowISO() string {
@@ -120,8 +122,8 @@ func UpsertSong(tx *sql.Tx, rec SongRecord) (int64, error) {
 			title, artist, album, album_artist, year, genre,
 			duration_sec, start_sec, end_sec, is_cue_track,
 			suffix, bit_rate, sample_rate, channels, size_bytes, content_type,
-			file_mtime, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			file_mtime, content_fp, mbid, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(source_path, is_cue_track, cue_index) DO UPDATE SET
 			album_id     = excluded.album_id,
 			artist_id    = excluded.artist_id,
@@ -143,12 +145,14 @@ func UpsertSong(tx *sql.Tx, rec SongRecord) (int64, error) {
 			size_bytes   = excluded.size_bytes,
 			content_type = excluded.content_type,
 			file_mtime   = excluded.file_mtime,
+			content_fp   = excluded.content_fp,
+			mbid         = excluded.mbid,
 			updated_at   = excluded.updated_at
 	`, rec.AlbumID, rec.ArtistID, rec.SourcePath, rec.CueIndex, rec.TrackNo, rec.DiscNo,
 		rec.Title, rec.Artist, rec.Album, rec.AlbumArtist, rec.Year, rec.Genre,
 		rec.DurationSec, rec.StartSec, rec.EndSec, isCue,
 		rec.Suffix, rec.BitRate, rec.SampleRate, rec.Channels, rec.SizeBytes, rec.ContentType,
-		rec.FileMtime, now, now)
+		rec.FileMtime, rec.ContentFP, rec.MBID, now, now)
 	if err != nil {
 		return 0, fmt.Errorf("upsert song %q (%s#%d): %w", rec.Title, rec.SourcePath, rec.CueIndex, err)
 	}
@@ -267,7 +271,7 @@ func (s *Store) ListSongsByAlbum(albumID int64) ([]SongRecord, error) {
 		SELECT id, album_id, artist_id, source_path, cue_index, track_no, disc_no,
 		       title, artist, album, album_artist, year, genre,
 		       duration_sec, start_sec, end_sec, is_cue_track,
-		       suffix, bit_rate, sample_rate, channels, size_bytes, content_type, file_mtime, created_at
+		       suffix, bit_rate, sample_rate, channels, size_bytes, content_type, file_mtime, created_at, content_fp, mbid
 		FROM songs
 		WHERE album_id = ?
 		ORDER BY disc_no ASC, track_no ASC, id ASC
@@ -285,7 +289,7 @@ func (s *Store) ListSongsByAlbum(albumID int64) ([]SongRecord, error) {
 			&rec.ID, &rec.AlbumID, &rec.ArtistID, &rec.SourcePath, &rec.CueIndex, &rec.TrackNo, &rec.DiscNo,
 			&rec.Title, &rec.Artist, &rec.Album, &rec.AlbumArtist, &rec.Year, &rec.Genre,
 			&rec.DurationSec, &rec.StartSec, &rec.EndSec, &isCue,
-			&rec.Suffix, &rec.BitRate, &rec.SampleRate, &rec.Channels, &rec.SizeBytes, &rec.ContentType, &rec.FileMtime, &rec.CreatedAt,
+			&rec.Suffix, &rec.BitRate, &rec.SampleRate, &rec.Channels, &rec.SizeBytes, &rec.ContentType, &rec.FileMtime, &rec.CreatedAt, &rec.ContentFP, &rec.MBID,
 		); err != nil {
 			return nil, err
 		}

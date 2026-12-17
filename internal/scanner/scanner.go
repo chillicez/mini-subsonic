@@ -19,7 +19,7 @@ import (
 
 // Bump scanSchemaVersion when track-building logic changes so existing libraries are re-probed once.
 const (
-	scanSchemaVersion   = "7"
+	scanSchemaVersion   = "8"
 	metaScanFingerprint = "scan_fingerprint"
 	maxProbeWorkers     = 4
 )
@@ -630,6 +630,7 @@ func cueSheetToPendingSongs(
 		rec.StartSec = tr.StartSec
 		rec.EndSec = sql.NullFloat64{Float64: tr.EndSec, Valid: true}
 		rec.IsCueTrack = true
+		rec.ContentFP = ComputeTrackFingerprint(base.ContentFP, true, tr.TrackNo, tr.StartSec, tr.DurationSec)
 		out = append(out, pendingSong{rec: rec, hasAttachedPic: p.HasAttachedPic})
 	}
 	return out
@@ -646,6 +647,8 @@ func buildPendingSongs(fpath string, mtime, fileSize int64, p *ProbeResult, opts
 	containerGenre := p.Tag("genre")
 	containerDisc := parseSlashInt(p.Tag("disc", "discnumber"), 0)
 
+	fileFP := ComputeFileFingerprint(fpath)
+	trackMBID := p.Tag("musicbrainz_trackid", "musicbrainz_recordingid", "musicbrainz recording id")
 	base := db.SongRecord{
 		SourcePath:  fpath,
 		DiscNo:      1,
@@ -656,6 +659,8 @@ func buildPendingSongs(fpath string, mtime, fileSize int64, p *ProbeResult, opts
 		SizeBytes:   fileSize,
 		ContentType: p.ContentType,
 		FileMtime:   mtime,
+		ContentFP:   fileFP,
+		MBID:        trackMBID,
 	}
 
 	// 1. Embedded CUE (only for configured lossless formats). If valid, ignore any external .cue.

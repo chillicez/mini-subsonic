@@ -28,7 +28,7 @@
   - **防脏数据入库**：严格忽略 `.log`、`.m3u`、`.txt`、`.mht`；无标签且无可用 CUE 的无损整轨、缺失 `title` 的有损文件以及 TAK 1.x 文件均自动跳过。
 - **智能转码与本地网络白名单**
   - 支持 `lossless`（仅无损转码）、`all`（全部转码）、`none`（不转码）三种策略，首选 `opus`（`audio/ogg`），未知格式自动回退 `mp3`（`audio/mpeg`）。
-  - **不转码白名单（`MINI_SUBSONIC_TRANSCODE_WHITELIST`）**：支持逗号分隔 IP 与 CIDR 网段，命中白名单的本地客户端直出原文件（`Range 206`），无损 CUE/TAK 按无损 `flac` 切片。
+  - **不转码白名单（`MINI_SUBSONIC_TRANSCODE_WHITELIST`）与平滑切换**：支持逗号分隔 IP 与 CIDR 网段，命中白名单的本地客户端直出原文件（`Range 206`），无损 CUE/TAK 按无损 `flac` 切片；移动设备在白名单与非白名单 IP 间切换时自动采用平滑方式衔接（`Range > 0` 续传保持直出、独立强 `ETag` 隔离与单曲短时粘滞，兼容多轨预缓存）。
   - 客户端断开或切歌时通过 `exec.CommandContext` 立即回收 `ffmpeg` 子进程。
 - **高性能扫描与持久化**
   - 空库自动全量扫描，非空库自动增量扫描（并发 `ffprobe` 工作池 + 按目录短事务提交 + 无变更零写入跳过）。
@@ -88,7 +88,7 @@ A lightweight personal **Subsonic / OpenSubsonic** compatible music backend buil
   - **Clean Library Guard**: Ignores `.log`, `.m3u`, `.txt`, `.mht`; skips TAK 1.x files, untagged lossless files without CUE, and lossy files missing a `title` tag.
 - **Smart Transcoding & Local Network Whitelist**
   - Modes: `lossless`, `all`, `none`; preferred format `opus` (`audio/ogg`) with `mp3` (`audio/mpeg`) fallback.
-  - **IP/CIDR Whitelist (`MINI_SUBSONIC_TRANSCODE_WHITELIST`)**: Whitelisted local clients receive direct play (`Range 206`) for normal tracks and lossless `flac` slices for lossless CUE/TAK.
+  - **IP/CIDR Whitelist (`MINI_SUBSONIC_TRANSCODE_WHITELIST`) & Smooth Switching**: Whitelisted local clients receive direct play (`Range 206`) for normal tracks and lossless `flac` slices for lossless CUE/TAK. Switching between whitelisted and non-whitelisted IPs is handled smoothly (`Range > 0` continuation, distinct strong `ETag`s, and short per-track sticky sessions compatible with multi-track pre-caching).
   - `exec.CommandContext` terminates `ffmpeg` immediately on client disconnect or track skip.
 - **Fast Incremental Scanner & Cover Cache**
   - Empty DB triggers full scan; non-empty DB runs incremental scan (bounded `ffprobe` worker pool, per-directory short SQLite transactions, zero-write skip for unchanged directories).
@@ -154,7 +154,7 @@ docker compose exec mini-subsonic mini-subsonic scan
 | | `getTopSongs` | `v0.2` (`v0.8` 实装) | 按用户播放次数返回艺术家热门曲目 / Artist top songs by play count |
 | | `getSimilarSongs2` | `v0.2` | 相似曲目占位兼容 / Similar songs compatibility |
 | **播放与媒体 / Streaming** | `stream` | `v0.1` | 音频流播放、Range 206、CUE 切片与按策略转码 / Audio streaming, CUE slicing & transcoding |
-| | `download` | `v0.8` | 歌曲下载（单轨直出原文件，无损 CUE 切 FLAC，有损 CUE 流复制） / Download track |
+| | `download` | `v0.8` (`v0.8.1` 内嵌歌词) | 歌曲下载（单轨直出原文件，无损 CUE 切 FLAC，有损 CUE 流复制；自动写入外置 `.lrc`/分轨 `LYRICS` 标签） / Download track with `LYRICS` embedding |
 | | `getCoverArt` | `v0.1` | 专辑/曲目封面提取与缩放缓存（`v0.7` 升级稳定指纹 ID） / Cover art extraction & fingerprint cache |
 | | `scrobble` | `v0.2` (`v0.8` 统计) | 播放记录上报（`v0.8` 起在 `user.db` 记录播放次数与首/末次播放时间） / Playback scrobble & stats |
 | | `getNowPlaying` | `v0.2` | 当前正在播放占位兼容 / Now playing compatibility |

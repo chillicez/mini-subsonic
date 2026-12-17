@@ -129,6 +129,7 @@ func runServe(args []string) {
 		os.Exit(1)
 	}
 	defer store.Close()
+	store.SetMediaRoot(cfg.MediaRoot)
 
 	scanOpts := scanner.ScanOptions{
 		EmbeddedCueFormats: config.ParseEmbeddedCueFormats(cfg.EmbeddedCueFormats),
@@ -253,6 +254,7 @@ func runScan(args []string) {
 		os.Exit(1)
 	}
 	defer store.Close()
+	store.SetMediaRoot(cfg.MediaRoot)
 
 	jmode, _ := store.JournalMode()
 
