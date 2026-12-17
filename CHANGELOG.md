@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.9.2 (2026-12-18)
+
+### 中文
+- **修复有损 CUE 分轨（如 DJ Mix MP3）被误转码为超大 FLAC 的问题**：
+  - 当客户端在请求有损 CUE 分轨时传入 `format=raw`（或白名单/同格式不降码率播放）时，改为按源文件格式使用 `ffmpeg -c:a copy` 无损流复制切片，不再错误膨胀转码为无损 FLAC（避免体积膨胀 10 倍与多余 CPU 开销）。
+
+### English
+- **Fix Lossy CUE Tracks Expanding to Oversized FLAC**:
+  - When clients request lossy CUE-split tracks (e.g. MP3 DJ mixes) with `format=raw` (or whitelisted/same-format playback without downscaling), `stream` now slices via `ffmpeg -c:a copy` instead of re-encoding into FLAC, avoiding 10x cache bloat and unnecessary CPU usage.
+
+---
+
 ## v0.9.1 (2026-12-18)
 
 ### 中文

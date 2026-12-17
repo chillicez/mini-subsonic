@@ -1093,3 +1093,57 @@ func TestCueTracksHaveUniqueVirtualPath(t *testing.T) {
 		t.Fatalf("expected estimated per-track size, got %d", c1.Size)
 	}
 }
+
+func TestLossyCueRawDoesNotBloatToFlac(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := db.Open(filepath.Join(tmp, "library.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	txDir := filepath.Join(tmp, "transcode")
+	cfg := config.Default()
+	cfg.MediaRoot = tmp
+	cfg.CoverCacheDir = filepath.Join(tmp, "covers")
+	cfg.TranscodeCacheDir = txDir
+	cfg.TranscodeCacheMaxMB = 64
+	cfg.TranscodeWhitelist = "127.0.0.1"
+	srv, err := NewServer(cfg, store, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	srcMP3 := filepath.Join(tmp, "djmix.mp3")
+	if out, err := exec.Command("ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=2", "-c:a", "libmp3lame", "-b:a", "192k", srcMP3).CombinedOutput(); err != nil {
+		t.Fatalf("generate test mp3 failed: %v (%s)", err, string(out))
+	}
+
+	tx, _ := store.DB.Begin()
+	artID, _ := db.UpsertArtist(tx, "DJ")
+	albID, _ := db.UpsertAlbum(tx, db.AlbumRecord{ArtistID: artID, Name: "Mix", ArtistName: "DJ", DirPath: tmp, SongCount: 1})
+	mixID, _ := db.UpsertSong(tx, db.SongRecord{
+		AlbumID: albID, ArtistID: artID, SourcePath: srcMP3, CueIndex: 1, TrackNo: 1, DiscNo: 1,
+		Title: "Mix Track 1", Artist: "DJ", Album: "Mix",
+		StartSec: 0, DurationSec: 1.5, IsCueTrack: true, Suffix: "mp3", ContentType: "audio/mpeg", BitRate: 192, ContentFP: "fp_mix_raw_01",
+	})
+	_ = tx.Commit()
+
+	// Client explicitly sends format=raw&maxBitRate=0 (like Supersonic) on a lossy MP3 CUE track
+	req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/rest/stream.view?u=blazar&v=1.16.1&c=supersonic&id=%d&format=raw&maxBitRate=0", mixID), nil)
+	req.RemoteAddr = "127.0.0.1:5000"
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "audio/mpeg" {
+		t.Fatalf("expected audio/mpeg (stream copy), NOT audio/flac! got %q", ct)
+	}
+	entries, _ := os.ReadDir(txDir)
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".flac") {
+			t.Fatalf("lossy MP3 CUE track must never create a .flac cache file: %s", e.Name())
+		}
+	}
+}

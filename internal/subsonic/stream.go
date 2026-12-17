@@ -319,7 +319,7 @@ func (s *Server) streamWithFFmpeg(w http.ResponseWriter, r *http.Request, song *
 		return
 	}
 
-	outFormat, codecArgs, contentType := selectTranscodeProfile(reqFormat, maxBitRate)
+	outFormat, codecArgs, contentType := selectStreamProfile(song, reqFormat, maxBitRate)
 	etag := transcodeStreamETag(song, outFormat, maxBitRate)
 
 	useCache := timeOffset == 0 && strings.TrimSpace(s.cfg.TranscodeCacheDir) != "" && s.cfg.TranscodeCacheMaxMB > 0
@@ -449,6 +449,22 @@ func (s *Server) streamWithFFmpeg(w http.ResponseWriter, r *http.Request, song *
 			"stderr", strings.TrimSpace(stderr.String()),
 		)
 	}
+}
+
+// selectStreamProfile chooses the output muxer/codec for streamWithFFmpeg.
+// For lossy CUE-split tracks when no lossy re-encode is requested (e.g. format=raw, empty,
+// or same-format at >= source bitrate), it uses stream copy (-c:a copy) instead of expanding
+// a lossy source into FLAC.
+func selectStreamProfile(song *db.SongRecord, reqFormat string, maxBitRate int) (muxFormat string, codecArgs []string, contentType string) {
+	if song != nil && song.IsCueTrack && !isLosslessSong(*song) {
+		sameFmt := reqFormat != "" && strings.EqualFold(reqFormat, song.Suffix)
+		noDownscale := maxBitRate <= 0 || (song.BitRate > 0 && maxBitRate >= song.BitRate)
+		if reqFormat == "" || reqFormat == "raw" || (sameFmt && noDownscale) {
+			mux, args, _, ct := selectLossyCopyProfile(song)
+			return mux, args, ct
+		}
+	}
+	return selectTranscodeProfile(reqFormat, maxBitRate)
 }
 
 func selectTranscodeProfile(reqFormat string, maxBitRate int) (muxFormat string, codecArgs []string, contentType string) {
