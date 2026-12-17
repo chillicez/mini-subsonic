@@ -19,49 +19,59 @@ const (
 )
 
 type Config struct {
-	Listen             string
-	Username           string
-	Password           string
-	MediaRoot          string
-	ReadOnly           bool
-	ScanInterval       string
-	EmbeddedCueFormats string
-	ReadExternalCue    bool
-	LossyCueMinMinutes int
-	DBPath             string
-	UserDBPath         string
-	CoverCacheDir      string
-	TranscodeCacheDir  string
-	LogDir             string
-	LogLevel           string
-	TranscodeMode      string
-	TranscodeFormat    string
-	TranscodeBitRate   int
-	TranscodeWhitelist string
+	Listen               string
+	Username             string
+	Password             string
+	MediaRoot            string
+	ReadOnly             bool
+	ScanInterval         string
+	EmbeddedCueFormats   string
+	ReadExternalCue      bool
+	LossyCueMinMinutes   int
+	DBPath               string
+	UserDBPath           string
+	CoverCacheDir        string
+	TranscodeCacheDir    string
+	LyricsCacheDir       string
+	OnlineLyricsEnabled  bool
+	OnlineLyricsProvider string
+	LRCLIBBaseURL        string
+	LogDir               string
+	LogLevel             string
+	TranscodeMode        string
+	TranscodeFormat      string
+	TranscodeBitRate     int
+	TranscodeWhitelist   string
+	TranscodeCacheMaxMB  int
 }
 
 func Default() Config {
 	home, _ := os.UserHomeDir()
 	base := filepath.Join(home, "mini-subsonic")
 	return Config{
-		Listen:             "0.0.0.0:34533",
-		Username:           "admin",
-		Password:           "",
-		MediaRoot:          "/music",
-		ReadOnly:           true,
-		ScanInterval:       "6h",
-		EmbeddedCueFormats: "tak,flac,wv",
-		ReadExternalCue:    false,
-		LossyCueMinMinutes: 30,
-		DBPath:             filepath.Join(base, "data", "library.db"),
-		UserDBPath:         "",
-		CoverCacheDir:      filepath.Join(base, "cache", "covers"),
-		TranscodeCacheDir:  filepath.Join(base, "cache", "transcode"),
-		LogDir:             filepath.Join(base, "logs"),
-		LogLevel:           "info",
-		TranscodeMode:      TranscodeLossless,
-		TranscodeFormat:    "opus",
-		TranscodeBitRate:   128,
+		Listen:               "0.0.0.0:34533",
+		Username:             "admin",
+		Password:             "",
+		MediaRoot:            "/music",
+		ReadOnly:             true,
+		ScanInterval:         "6h",
+		EmbeddedCueFormats:   "tak,flac,wv",
+		ReadExternalCue:      false,
+		LossyCueMinMinutes:   30,
+		DBPath:               filepath.Join(base, "data", "library.db"),
+		UserDBPath:           "",
+		CoverCacheDir:        filepath.Join(base, "cache", "covers"),
+		TranscodeCacheDir:    filepath.Join(base, "cache", "transcode"),
+		LyricsCacheDir:       filepath.Join(base, "cache", "lyrics"),
+		OnlineLyricsEnabled:  false,
+		OnlineLyricsProvider: "lrclib",
+		LRCLIBBaseURL:        "https://lrclib.net",
+		LogDir:               filepath.Join(base, "logs"),
+		LogLevel:             "info",
+		TranscodeMode:        TranscodeLossless,
+		TranscodeFormat:      "opus",
+		TranscodeBitRate:     128,
+		TranscodeCacheMaxMB:  1024,
 	}
 }
 
@@ -144,6 +154,20 @@ func Load(path string) (Config, error) {
 					if val != "" {
 						cfg.TranscodeCacheDir = val
 					}
+				case "storage.lyrics_cache_dir":
+					if val != "" {
+						cfg.LyricsCacheDir = val
+					}
+				case "lyrics.online_enabled":
+					cfg.OnlineLyricsEnabled = parseBool(val)
+				case "lyrics.provider":
+					if val != "" {
+						cfg.OnlineLyricsProvider = strings.ToLower(val)
+					}
+				case "lyrics.lrclib_base_url":
+					if val != "" {
+						cfg.LRCLIBBaseURL = strings.TrimRight(val, "/")
+					}
 				case "storage.log_dir":
 					if val != "" {
 						cfg.LogDir = val
@@ -166,6 +190,10 @@ func Load(path string) (Config, error) {
 					}
 				case "transcode.whitelist":
 					cfg.TranscodeWhitelist = val
+				case "transcode.cache_max_mb":
+					if n, err := strconv.Atoi(val); err == nil && n >= 0 {
+						cfg.TranscodeCacheMaxMB = n
+					}
 				}
 			}
 			if err := sc.Err(); err != nil {
@@ -220,6 +248,18 @@ func applyEnv(cfg *Config) {
 	if v := strings.TrimSpace(os.Getenv("MINI_SUBSONIC_TRANSCODE_CACHE_DIR")); v != "" {
 		cfg.TranscodeCacheDir = v
 	}
+	if v := strings.TrimSpace(os.Getenv("MINI_SUBSONIC_LYRICS_CACHE_DIR")); v != "" {
+		cfg.LyricsCacheDir = v
+	}
+	if v, ok := os.LookupEnv("MINI_SUBSONIC_ONLINE_LYRICS_ENABLED"); ok {
+		cfg.OnlineLyricsEnabled = parseBool(v)
+	}
+	if v := strings.TrimSpace(os.Getenv("MINI_SUBSONIC_ONLINE_LYRICS_PROVIDER")); v != "" {
+		cfg.OnlineLyricsProvider = strings.ToLower(v)
+	}
+	if v := strings.TrimSpace(os.Getenv("MINI_SUBSONIC_LRCLIB_BASE_URL")); v != "" {
+		cfg.LRCLIBBaseURL = strings.TrimRight(v, "/")
+	}
 	if v := strings.TrimSpace(os.Getenv("MINI_SUBSONIC_LOG_DIR")); v != "" {
 		cfg.LogDir = v
 	}
@@ -239,6 +279,11 @@ func applyEnv(cfg *Config) {
 	}
 	if v, ok := os.LookupEnv("MINI_SUBSONIC_TRANSCODE_WHITELIST"); ok {
 		cfg.TranscodeWhitelist = strings.TrimSpace(v)
+	}
+	if v, ok := os.LookupEnv("MINI_SUBSONIC_TRANSCODE_CACHE_MAX_MB"); ok {
+		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n >= 0 {
+			cfg.TranscodeCacheMaxMB = n
+		}
 	}
 }
 

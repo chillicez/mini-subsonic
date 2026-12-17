@@ -322,14 +322,60 @@ func (s *Server) streamWithFFmpeg(w http.ResponseWriter, r *http.Request, song *
 	outFormat, codecArgs, contentType := selectTranscodeProfile(reqFormat, maxBitRate)
 	etag := transcodeStreamETag(song, outFormat, maxBitRate)
 
-	// HEAD requests only probe headers; do not spawn ffmpeg.
+	useCache := timeOffset == 0 && strings.TrimSpace(s.cfg.TranscodeCacheDir) != "" && s.cfg.TranscodeCacheMaxMB > 0
+
+	// HEAD requests only probe headers; if cached file exists, serve exact Content-Length & Accept-Ranges: bytes.
 	if r.Method == http.MethodHead {
+		if useCache {
+			if cp := s.transcodeCachePath(song, outFormat, maxBitRate); cp != "" {
+				if s.serveCachedTranscodeFile(w, r, cp, contentType, etag) {
+					return
+				}
+			}
+			w.Header().Set("Content-Type", contentType)
+			w.Header().Set("ETag", etag)
+			w.Header().Set("Cache-Control", "private, no-transform")
+			w.Header().Set("Accept-Ranges", "bytes")
+			w.WriteHeader(http.StatusOK)
+			return
+		}
 		w.Header().Set("Content-Type", contentType)
 		w.Header().Set("ETag", etag)
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Accept-Ranges", "none")
 		w.WriteHeader(http.StatusOK)
 		return
+	}
+
+	// File-backed transcode/CUE cache: enables exact Content-Length, Accept-Ranges: bytes (206),
+	// and full seekbar support in Android ExoPlayer (Symfonium / SubsonicPlayer).
+	if useCache {
+		cachePath, cacheHit, err := s.ensureTranscodedCacheFile(song, outFormat, codecArgs, maxBitRate, effectiveStart, effectiveDur)
+		if err == nil {
+			slog.Info("user playback",
+				"user", user,
+				"client", client,
+				"remote_addr", r.RemoteAddr,
+				"song_id", song.ID,
+				"title", song.Title,
+				"artist", song.Artist,
+				"album", song.Album,
+				"mode", "transcode-cache",
+				"cache_hit", cacheHit,
+				"whitelisted", whitelisted,
+				"sticky", stickyHit,
+				"format", outFormat,
+				"bitrate_kbps", maxBitRate,
+				"is_cue", song.IsCueTrack,
+				"range", r.Header.Get("Range"),
+			)
+			if s.serveCachedTranscodeFile(w, r, cachePath, contentType, etag) {
+				return
+			}
+		} else {
+			slog.Warn("transcode cache build failed, falling back to live pipe",
+				"song_id", song.ID, "format", outFormat, "err", err)
+		}
 	}
 
 	slog.Info("user playback",

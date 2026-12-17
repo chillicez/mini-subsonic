@@ -1,5 +1,31 @@
 # Changelog
 
+## v0.9 (2026-12-18)
+
+### 中文
+- **转码与 CUE 切片文件落地缓存（`/cache/transcode`）**：
+  - 播放 CUE 切片与转码曲目时自动原子输出至 `/cache/transcode/<fp>_<format>_<bitrate>.<ext>` 并通过 `http.ServeContent` 发送，提供精确 `Content-Length`、`Accept-Ranges: bytes (206)` 与完整可跳转头部，彻底解决 Android 端（Symfonium / SubsonicPlayer）拖动进度条回弹问题。
+  - 新增 `MINI_SUBSONIC_TRANSCODE_CACHE_MAX_MB`（默认 `1024` MB，设为 `0` 关闭），支持并发构建去重与自动 LRU 容量淘汰。
+- **在线歌词检索（LRCLIB）与指纹缓存（`/cache/lyrics`）**：
+  - 新增 `MINI_SUBSONIC_ONLINE_LYRICS_ENABLED`（默认 `false`）、`MINI_SUBSONIC_ONLINE_LYRICS_PROVIDER`（默认 `lrclib`）、`MINI_SUBSONIC_LYRICS_CACHE_DIR`（默认 `/cache/lyrics`）及 `MINI_SUBSONIC_LRCLIB_BASE_URL`。
+  - 仅在音频内嵌标签、外置 `.lrc` 与本地指纹缓存均缺失时请求 LRCLIB，支持并发去重、7 天负缓存（`.miss`）、超时控制与礼貌 `User-Agent`，且与音频流完全分离不增加播放延迟。
+  - 支持智能版本后缀（如 `(Live Edit)`、`-Album Mix-`）与 `feat.` / `ft.` / `featuring` 剥离（先全名精确查，未命中再回退），自动跳过纯音乐/伴奏，多候选按时长差优选同步歌词（≤ 5 秒）或降级纯文本歌词。
+- **`/rest/download` 在线歌词联动**：
+  - 开启在线歌词时，下载缺失本地歌词的单轨文件与 CUE 切片会自动尝试远程拉取、写入服务端 `/cache/lyrics` 缓存并将歌词嵌入导出文件的 `LYRICS` 标签（绝不修改原文件）。
+
+### English
+- **File-Backed Transcode & CUE Slice Cache (`/cache/transcode`)**:
+  - CUE slices and transcoded streams now build atomically into `/cache/transcode/<fp>_<format>_<bitrate>.<ext>` and serve via `http.ServeContent` with exact `Content-Length` and `Accept-Ranges: bytes (206)`, enabling full seekbar support on Android ExoPlayer clients (Symfonium / SubsonicPlayer).
+  - Added `MINI_SUBSONIC_TRANSCODE_CACHE_MAX_MB` (default `1024` MB; `0` disables caching) with concurrent build deduplication and automatic LRU eviction.
+- **Online Lyrics Lookup (LRCLIB) & Fingerprint Cache (`/cache/lyrics`)**:
+  - Added `MINI_SUBSONIC_ONLINE_LYRICS_ENABLED` (default `false`), `MINI_SUBSONIC_ONLINE_LYRICS_PROVIDER` (default `lrclib`), `MINI_SUBSONIC_LYRICS_CACHE_DIR` (default `/cache/lyrics`), and `MINI_SUBSONIC_LRCLIB_BASE_URL`.
+  - Queries LRCLIB only when embedded tags, external `.lrc`, and local fingerprint cache all miss; includes concurrent deduplication, 7-day negative caching (`.miss`), bounded timeouts, and polite `User-Agent`, fully decoupled from audio streaming.
+  - Smart fallback strips whitelisted version suffixes and `feat.` / `ft.` / `featuring` from titles/artists only after exact lookup misses, skips instrumentals, and ranks multiple candidates by closest duration (synced LRC within 5s, otherwise closest plain lyrics).
+- **Online Lyrics Integration in `/rest/download`**:
+  - When online lyrics are enabled, downloading single tracks or CUE slices without local lyrics automatically fetches from LRCLIB, caches on the server, and embeds the `LYRICS` tag in the downloaded file without modifying source media.
+
+---
+
 ## v0.8.1 (2026-12-17)
 
 ### 中文

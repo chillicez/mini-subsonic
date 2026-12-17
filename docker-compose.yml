@@ -34,6 +34,14 @@ services:
       MINI_SUBSONIC_USER_DB_PATH: /data/user.db
       MINI_SUBSONIC_COVER_CACHE_DIR: /cache/covers
       MINI_SUBSONIC_TRANSCODE_CACHE_DIR: /cache/transcode
+      # 转码/CUE 切片缓存容量上限（MB，默认 1024MB；支持客户端任意拖动进度条 Range 206，0 为关闭缓存改走实时管道）
+      MINI_SUBSONIC_TRANSCODE_CACHE_MAX_MB: 1024
+      # 歌词缓存目录（按歌曲指纹缓存在线获取的 .lrc 歌词）
+      MINI_SUBSONIC_LYRICS_CACHE_DIR: /cache/lyrics
+      # 是否开启在线歌词检索（默认 false；仅在本地内嵌/外置 .lrc 均缺失时触发）
+      MINI_SUBSONIC_ONLINE_LYRICS_ENABLED: "false"
+      # 在线歌词源（目前支持 lrclib）
+      MINI_SUBSONIC_ONLINE_LYRICS_PROVIDER: lrclib
       MINI_SUBSONIC_LOG_DIR: /logs
       MINI_SUBSONIC_LOG_LEVEL: info
       # 认证配置（LAN/VPN 自用模式留空密码即可；设置密码后启用标准 Subsonic token/password 校验）

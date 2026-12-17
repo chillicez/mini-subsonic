@@ -7,9 +7,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"mini-subsonic/internal/config"
 	"mini-subsonic/internal/db"
@@ -984,5 +986,89 @@ func TestStreamSmoothNetworkSwitch(t *testing.T) {
 	r3New := doReq(h, http.MethodHead, fmt.Sprintf("/rest/stream.view?u=blazar&v=1.16.1&c=Symfonium&id=%d", s3), "203.0.113.9:6002", "")
 	if r3New.Code != http.StatusOK || r3New.Header().Get("Content-Type") != "audio/ogg" || !strings.HasPrefix(r3New.Header().Get("ETag"), `"tx-`) {
 		t.Fatalf("4G new T3 should transcode to audio/ogg with tx ETag, got code=%d ct=%s etag=%s", r3New.Code, r3New.Header().Get("Content-Type"), r3New.Header().Get("ETag"))
+	}
+}
+
+func TestTranscodeCacheRangeSeekingAndPrune(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := db.Open(filepath.Join(tmp, "library.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	txDir := filepath.Join(tmp, "transcode")
+	cfg := config.Default()
+	cfg.MediaRoot = tmp
+	cfg.CoverCacheDir = filepath.Join(tmp, "covers")
+	cfg.TranscodeCacheDir = txDir
+	cfg.TranscodeCacheMaxMB = 1
+	cfg.TranscodeMode = config.TranscodeLossless
+	cfg.TranscodeFormat = "opus"
+	cfg.TranscodeBitRate = 128
+	cfg.TranscodeWhitelist = "127.0.0.1"
+	srv, err := NewServer(cfg, store, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Generate a real 2-second FLAC audio file via ffmpeg
+	srcFlac := filepath.Join(tmp, "disc.flac")
+	if out, err := exec.Command("ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=2", "-c:a", "flac", srcFlac).CombinedOutput(); err != nil {
+		t.Fatalf("generate test flac failed: %v (%s)", err, string(out))
+	}
+
+	tx, _ := store.DB.Begin()
+	artID, _ := db.UpsertArtist(tx, "Seek Artist")
+	albID, _ := db.UpsertAlbum(tx, db.AlbumRecord{ArtistID: artID, Name: "Seek Album", ArtistName: "Seek Artist", DirPath: tmp, SongCount: 1})
+	cueID, _ := db.UpsertSong(tx, db.SongRecord{
+		AlbumID: albID, ArtistID: artID, SourcePath: srcFlac, CueIndex: 1, TrackNo: 1, DiscNo: 1,
+		Title: "Seekable CUE Track", Artist: "Seek Artist", Album: "Seek Album",
+		StartSec: 0, DurationSec: 1.5, IsCueTrack: true, Suffix: "flac", ContentType: "audio/flac", BitRate: 900, ContentFP: "fp_seek_cue_01",
+	})
+	_ = tx.Commit()
+
+	h := srv.Handler()
+	// 1. Whitelisted Wi-Fi CUE track -> slices to FLAC cache file and serves Range 206!
+	req1 := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/rest/stream.view?u=blazar&v=1.16.1&c=Symfonium&id=%d", cueID), nil)
+	req1.RemoteAddr = "127.0.0.1:5000"
+	req1.Header.Set("Range", "bytes=0-1023")
+	rec1 := httptest.NewRecorder()
+	h.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusPartialContent {
+		t.Fatalf("expected 206 Partial Content for CUE FLAC, got %d body=%s", rec1.Code, rec1.Body.String())
+	}
+	if rec1.Header().Get("Accept-Ranges") != "bytes" || rec1.Header().Get("Content-Type") != "audio/flac" {
+		t.Fatalf("unexpected headers: Accept-Ranges=%q CT=%q", rec1.Header().Get("Accept-Ranges"), rec1.Header().Get("Content-Type"))
+	}
+	if rec1.Body.Len() != 1024 {
+		t.Fatalf("expected 1024 bytes, got %d", rec1.Body.Len())
+	}
+
+	// 2. Seek to middle (Range: bytes=2048-3071) -> instant cache hit 206!
+	req2 := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/rest/stream.view?u=blazar&v=1.16.1&c=Symfonium&id=%d", cueID), nil)
+	req2.RemoteAddr = "127.0.0.1:5001"
+	req2.Header.Set("Range", "bytes=2048-3071")
+	rec2 := httptest.NewRecorder()
+	h.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusPartialContent || rec2.Body.Len() != 1024 {
+		t.Fatalf("expected 206 with 1024 bytes on seek, got code=%d len=%d", rec2.Code, rec2.Body.Len())
+	}
+
+	// 3. Test LRU pruning when cache exceeds 1 MB
+	oldFile := filepath.Join(txDir, "oldest_dummy.flac")
+	newFile := filepath.Join(txDir, "newest_dummy.flac")
+	blob := make([]byte, 700*1024)
+	_ = os.WriteFile(oldFile, blob, 0o644)
+	_ = os.WriteFile(newFile, blob, 0o644)
+	past := time.Now().Add(-2 * time.Hour)
+	_ = os.Chtimes(oldFile, past, past)
+
+	srv.pruneTranscodeCache()
+	if _, err := os.Stat(oldFile); !os.IsNotExist(err) {
+		t.Fatalf("expected oldest_dummy.flac to be evicted by LRU prune")
+	}
+	if _, err := os.Stat(newFile); err != nil {
+		t.Fatalf("expected newest_dummy.flac to be retained: %v", err)
 	}
 }

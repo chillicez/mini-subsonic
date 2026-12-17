@@ -25,32 +25,46 @@ type coverCall struct {
 }
 
 type Server struct {
-	cfg            config.Config
-	store          *db.Store
-	scanMgr        *scanner.Manager
-	whitelist      *config.IPWhitelist
-	streamSessions *streamSessionTracker
-	mux            *http.ServeMux
+	cfg              config.Config
+	store            *db.Store
+	scanMgr          *scanner.Manager
+	whitelist        *config.IPWhitelist
+	streamSessions   *streamSessionTracker
+	lyricsFlight     lyricsFlightGroup
+	transcodeFlight  transcodeFlightGroup
+	transcodePruneMu sync.Mutex
+	lyricsProvider   LyricsProvider
+	mux              *http.ServeMux
 
 	coverMu      sync.Mutex
 	coverFlights map[string]*coverCall
 }
 
 func NewServer(cfg config.Config, store *db.Store, scanMgr *scanner.Manager) (*Server, error) {
+	if store != nil && cfg.MediaRoot != "" {
+		store.SetMediaRoot(cfg.MediaRoot)
+	}
 	if err := os.MkdirAll(cfg.CoverCacheDir, 0o755); err != nil {
 		return nil, fmt.Errorf("create cover cache dir: %w", err)
 	}
 	if err := os.MkdirAll(cfg.TranscodeCacheDir, 0o755); err != nil {
 		return nil, fmt.Errorf("create transcode cache dir: %w", err)
 	}
+	if cfg.LyricsCacheDir != "" {
+		if err := os.MkdirAll(cfg.LyricsCacheDir, 0o755); err != nil {
+			return nil, fmt.Errorf("create lyrics cache dir: %w", err)
+		}
+	}
 
 	s := &Server{
-		cfg:          cfg,
-		store:        store,
-		scanMgr:      scanMgr,
-		whitelist:    config.ParseIPWhitelist(cfg.TranscodeWhitelist),
-		mux:          http.NewServeMux(),
-		coverFlights: make(map[string]*coverCall),
+		cfg:            cfg,
+		store:          store,
+		scanMgr:        scanMgr,
+		whitelist:      config.ParseIPWhitelist(cfg.TranscodeWhitelist),
+		streamSessions: newStreamSessionTracker(),
+		lyricsProvider: newLyricsProvider(cfg.OnlineLyricsProvider, cfg.LRCLIBBaseURL),
+		mux:            http.NewServeMux(),
+		coverFlights:   make(map[string]*coverCall),
 	}
 	s.registerRoutes()
 	return s, nil

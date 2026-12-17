@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"mini-subsonic/internal/db"
+	"mini-subsonic/internal/scanner"
 )
 
 func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
@@ -51,11 +52,24 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 func (s *Server) downloadDirectFile(w http.ResponseWriter, r *http.Request, song *db.SongRecord, user, client string) {
 	filename := filepath.Base(song.SourcePath)
 
-	// Check for matching external .lrc file on GET requests; if found and format supports remuxing,
-	// embed as LYRICS tag into a temporary copy without modifying the original media file.
+	// Check for matching external .lrc, cached .lrc, or (when enabled and no embedded lyrics exist)
+	// online lyrics on GET requests; if found and format supports remuxing, embed as LYRICS tag.
 	if r.Method != http.MethodHead {
-		if extLRC := findExternalLRC(song); extLRC != "" {
-			lyricsText := normalizeLRCOffset(extLRC)
+		lrc := findExternalLRC(song)
+		if lrc == "" {
+			lrc = s.readCachedLyrics(song)
+		}
+		if lrc == "" && s.cfg.OnlineLyricsEnabled && s.lyricsProvider != nil {
+			hasEmbedded := false
+			if probe, err := scanner.ProbeFile(r.Context(), song.SourcePath); err == nil && probe != nil {
+				hasEmbedded = extractLyricsTag(probe) != ""
+			}
+			if !hasEmbedded {
+				lrc = s.fetchOnlineLyrics(r.Context(), song)
+			}
+		}
+		if lrc != "" {
+			lyricsText := normalizeLRCOffset(lrc)
 			if s.tryServeRemuxWithLyrics(w, r, song, filename, lyricsText, user, client) {
 				return
 			}
