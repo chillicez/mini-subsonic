@@ -8,7 +8,7 @@ username = "admin"
 password = ""
 
 [media]
-# Read-only mount path to Windows media library
+# Read-only mount path to media library (supports .nomedia recursive directory exclusion)
 root = "/music"
 read_only = true
 # Periodic auto-scan interval (e.g. "6h", "30m", "0" to disable)
@@ -24,12 +24,24 @@ read_external_cue = false
 lossy_cue_min_minutes = 30
 
 [storage]
-# Keep SQLite and caches on WSL native ext4 filesystem for performance & WAL safety
+# Keep SQLite and caches on fast local filesystem for performance & WAL safety
 db_path = "/var/lib/mini-subsonic/data/library.db"
+# Separate SQLite DB for user data (stars, ratings, bookmarks, play stats, playlists, play queue).
+# Leave empty to automatically use user.db alongside db_path.
+user_db_path = "/var/lib/mini-subsonic/data/user.db"
 cover_cache_dir = "/var/lib/mini-subsonic/cache/covers"
 transcode_cache_dir = "/var/lib/mini-subsonic/cache/transcode"
+lyrics_cache_dir = "/var/lib/mini-subsonic/cache/lyrics"
 log_dir = "/var/lib/mini-subsonic/logs"
 log_level = "info"
+
+[lyrics]
+# Enable online lyrics lookup when local embedded tags, external .lrc, and cache all miss (default false)
+online_enabled = false
+# Online lyrics provider (currently supports "lrclib")
+provider = "lrclib"
+# Optional custom LRCLIB base URL (for mirror or reverse proxy)
+lrclib_base_url = "https://lrclib.net"
 
 [transcode]
 # mode: "lossless" (only lossless formats), "all" (all tracks), "none" (direct stream)
@@ -40,3 +52,5 @@ format = "opus"
 bitrate = 128
 # whitelist: comma-separated IPs or CIDRs treated as local network (direct play without lossy transcoding)
 whitelist = "127.0.0.1, 192.168.1.0/24"
+# cache_max_mb: max size of transcode/CUE slice cache in MB with automatic LRU eviction (0 disables caching)
+cache_max_mb = 1024
