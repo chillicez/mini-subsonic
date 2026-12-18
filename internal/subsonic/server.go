@@ -127,6 +127,7 @@ func (s *Server) registerRoutes() {
 	s.handleRest("getNowPlaying", s.handleGetNowPlaying)
 	s.handleRest("getArtistInfo2", s.handleGetArtistInfo2)
 	s.handleRest("getAlbumInfo2", s.handleGetAlbumInfo2)
+	s.handleRest("getSimilarSongs", s.handleGetSimilarSongs)
 	s.handleRest("getSimilarSongs2", s.handleGetSimilarSongs2)
 	s.handleRest("getTopSongs", s.handleGetTopSongs)
 	s.handleRest("search3", s.handleSearch3)

@@ -3,6 +3,9 @@
 ## v0.9.2 (2026-12-18)
 
 ### 中文
+- **本地多信号相似电台（`/rest/getSimilarSongs` 与 `/rest/getSimilarSongs2`）**：
+  - 实装 `/rest/getSimilarSongs`（单曲电台）与 `/rest/getSimilarSongs2`（ID3 歌手电台），均采用索引随机游标召回（新增 `idx_songs_genre_id`，零全表扫描、零外部 API 依赖），在 6 万+ 曲目库下毫秒级响应。
+  - 融合歌单共现、歌手/协作关系、目录邻域、流派、年代、时长与用户红心/评分/播放偏好多维打分，自动剔除自身同曲异版、低分曲（1～2 星）、过短过场及人声电台中的伴奏/Off Vocal 曲目，并通过歌手/专辑软配额与相邻打散混排避免同歌手扎堆。
 - **在线歌词新增 Lyrica 聚合源支持**：
   - 新增 `MINI_SUBSONIC_ONLINE_LYRICS_PROVIDER=lyrica` 与必填项 `MINI_SUBSONIC_LYRICA_BASE_URL`（TOML: `lyrics.lyrica_base_url`）；选择 `lyrica` 但未配置有效 `lyrica_base_url` 时自动禁用在线歌词查询并记录告警。
   - 对接 Lyrica `/lyrics/?artist=...&song=...&timestamps=true&fast=true`，默认单次请求超时 12 秒、总超时 20 秒，支持全名精确匹配失败后自动剥离版本后缀与 `feat.` 回退。
@@ -15,6 +18,9 @@
   - 当客户端直接拖动/请求某首 CUE 分轨最后 8 秒内的数据、且该曲非整轨最后一轨时，启动 **3 秒单客户端防抖观察窗口**：若期间客户端未请求其他歌曲（兼容歌单/随机模式）也未拖回前段，且下一轨尚未缓存，则通过**全局容量 1 非阻塞信号量** + `transcodeFlightGroup` 合并在后台提前切片缓存下一轨（已启动或已落盘的缓存不因后续切歌被取消或删除）。
 
 ### English
+- **Local Multi-Signal Similar Radio (`/rest/getSimilarSongs` & `/rest/getSimilarSongs2`)**:
+  - Implemented `/rest/getSimilarSongs` (song radio) and `/rest/getSimilarSongs2` (ID3 artist radio) using bounded indexed ID-pivot recall (added `idx_songs_genre_id`; zero full-table scans and zero external API calls).
+  - Combines playlist co-occurrence, artist/collaborator affinity, directory neighborhood, genre, era, duration pacing, and user stars/ratings/play stats; filters out same-song variants, 1–2 star tracks, short skits, and off-vocal/karaoke tracks in vocal radios; applies soft artist/album quotas and interleaving to prevent clumping.
 - **Lyrica Aggregator Support for Online Lyrics**:
   - Added `MINI_SUBSONIC_ONLINE_LYRICS_PROVIDER=lyrica` with required `MINI_SUBSONIC_LYRICA_BASE_URL` (TOML: `lyrics.lyrica_base_url`); when `lyrica` is selected without a valid base URL, online lyrics lookup is disabled with a warning log.
   - Queries Lyrica's `/lyrics/?artist=...&song=...&timestamps=true&fast=true` with 12s per-request / 20s total timeout and 2-stage version/`feat.` stripped fallback.

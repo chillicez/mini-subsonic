@@ -868,12 +868,6 @@ func (s *Server) handleGetAlbumInfo2(w http.ResponseWriter, r *http.Request) {
 	s.writeResponse(w, r, resp)
 }
 
-func (s *Server) handleGetSimilarSongs2(w http.ResponseWriter, r *http.Request) {
-	resp := okResponse()
-	resp.SimilarSongs2 = &SongsList{}
-	s.writeResponse(w, r, resp)
-}
-
 func (s *Server) handleGetTopSongs(w http.ResponseWriter, r *http.Request) {
 	user := strings.TrimSpace(r.FormValue("u"))
 	artist := strings.TrimSpace(r.FormValue("artist"))

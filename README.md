@@ -26,10 +26,11 @@
   - 支持 `lossless` / `all` / `none` 转码策略（`opus` / `mp3`），支持 IP/CIDR 不转码白名单与移动网络平滑切换（`smooth`）。
   - 内置 `/cache/transcode` 落地缓存与自动 LRU 淘汰，CUE 切片与转码流完整支持 `Range 206` 进度条任意拖动。
 - **完整歌词与下载支持**
-  - 支持内嵌标签、CUE 分轨歌词、外置 `.lrc` 与可选在线歌词检索（LRCLIB + 指纹缓存），兼容同步/非同步歌词与 `[offset]` 自动换算。
+  - 支持内嵌标签、CUE 分轨歌词、外置 `.lrc` 与可选在线歌词检索（`LRCLIB` / `Lyrica` 聚合源 + 指纹缓存），兼容同步/非同步歌词与 `[offset]` 自动换算。
   - 支持 `/rest/download` 歌曲下载（单轨直出原文件，CUE 切片导出无损 FLAC 或有损流复制，并自动写入 `LYRICS` 标签）。
-- **独立用户库与高性能增量扫描**
+- **独立用户库、本地相似推荐与高性能增量扫描**
   - `library.db`（媒体索引）与 `user.db`（收藏、评分、书签、播放统计、歌单、播放队列）彻底解耦，基于内容指纹与多级自愈匹配，移动文件或重建媒体库不丢用户数据。
+  - 内置纯本地多信号相似电台（`getSimilarSongs` / `getSimilarSongs2`），融合歌单共现、歌手/目录邻域、流派、年代与用户偏好，零外部依赖、低开销。
   - 并发 `ffprobe` 增量扫描，封面按稳定指纹缓存，重扫不发生客户端封面错位。
 
 ### Docker 部署与配置参数说明
@@ -55,8 +56,9 @@ docker compose exec mini-subsonic mini-subsonic scan
 | `MINI_SUBSONIC_TRANSCODE_CACHE_MAX_MB` | `1024` | 转码缓存容量上限（MB，自动 LRU 淘汰，`0` 为关闭缓存）。 |
 | `MINI_SUBSONIC_LYRICS_CACHE_DIR` | `/cache/lyrics` | 在线歌词指纹缓存目录。 |
 | `MINI_SUBSONIC_ONLINE_LYRICS_ENABLED` | `false` | 是否开启在线歌词检索。 |
-| `MINI_SUBSONIC_ONLINE_LYRICS_PROVIDER` | `lrclib` | 在线歌词源（目前支持 `lrclib`）。 |
+| `MINI_SUBSONIC_ONLINE_LYRICS_PROVIDER` | `lrclib` | 在线歌词源：`lrclib`（默认）或 `lyrica`。 |
 | `MINI_SUBSONIC_LRCLIB_BASE_URL` | `https://lrclib.net` | LRCLIB 服务地址（可选，用于自定义镜像或反代）。 |
+| `MINI_SUBSONIC_LYRICA_BASE_URL` | `""` | Lyrica 服务地址（选择 `lyrica` 时必填，否则禁用在线歌词）。 |
 | `MINI_SUBSONIC_LOG_DIR` | `/logs` | 按天滚动日志持久化目录。 |
 | `MINI_SUBSONIC_LOG_LEVEL` | `info` | 日志级别：`debug` / `info` / `warn` / `error`。 |
 | `MINI_SUBSONIC_USERNAME` | `admin` | Subsonic 认证用户名。 |
@@ -90,10 +92,11 @@ A lightweight personal **Subsonic / OpenSubsonic** compatible music backend buil
   - `lossless` / `all` / `none` transcoding (`opus` / `mp3`), IP/CIDR direct-play whitelist, and smooth network switching (`smooth`) between Wi-Fi and cellular.
   - File-backed `/cache/transcode` with automatic LRU eviction gives CUE slices and transcoded streams full `Range 206` seekbar support.
 - **Full Lyrics & Download Support**
-  - Embedded tags, CUE per-track lyrics, external `.lrc`, and optional online lyrics lookup (LRCLIB + fingerprint cache) with synced/unsynced output and `[offset]` normalization.
+  - Embedded tags, CUE per-track lyrics, external `.lrc`, and optional online lyrics lookup (`LRCLIB` / `Lyrica` + fingerprint cache) with synced/unsynced output and `[offset]` normalization.
   - `/rest/download` serves original single tracks or lossless FLAC / stream-copied CUE slices with embedded `LYRICS` tags.
-- **Separate User DB & Fast Incremental Scanner**
+- **Separate User DB, Local Similar Radio & Fast Incremental Scanner**
   - Decouples `library.db` from `user.db` (stars, ratings, bookmarks, play stats, playlists, play queues) using content fingerprints and self-healing UIDs so user state survives file moves and DB rebuilds.
+  - Built-in local multi-signal similar radio (`getSimilarSongs` / `getSimilarSongs2`) combining playlist co-occurrence, artist/folder neighborhood, genre, era, and user preferences with zero external API calls.
   - Concurrent `ffprobe` incremental scanning and deterministic cover art fingerprint caching.
 
 ### Quick Start (Docker) & Configuration Reference
@@ -119,8 +122,9 @@ docker compose exec mini-subsonic mini-subsonic scan
 | `MINI_SUBSONIC_TRANSCODE_CACHE_MAX_MB` | `1024` | Max transcode cache size in MB with LRU eviction (`0` disables caching). |
 | `MINI_SUBSONIC_LYRICS_CACHE_DIR` | `/cache/lyrics` | Fingerprint-keyed online lyrics cache directory. |
 | `MINI_SUBSONIC_ONLINE_LYRICS_ENABLED` | `false` | Enable online lyrics lookup when local lyrics are missing. |
-| `MINI_SUBSONIC_ONLINE_LYRICS_PROVIDER` | `lrclib` | Online lyrics provider (currently `lrclib`). |
+| `MINI_SUBSONIC_ONLINE_LYRICS_PROVIDER` | `lrclib` | Online lyrics provider: `lrclib` (default) or `lyrica`. |
 | `MINI_SUBSONIC_LRCLIB_BASE_URL` | `https://lrclib.net` | Optional custom LRCLIB base URL. |
+| `MINI_SUBSONIC_LYRICA_BASE_URL` | `""` | Required Lyrica base URL when provider is `lyrica`. |
 | `MINI_SUBSONIC_LOG_DIR` | `/logs` | Daily rotating log directory. |
 | `MINI_SUBSONIC_LOG_LEVEL` | `info` | Log level: `debug` / `info` / `warn` / `error`. |
 | `MINI_SUBSONIC_USERNAME` | `admin` | Subsonic authentication username. |
@@ -159,7 +163,7 @@ docker compose exec mini-subsonic mini-subsonic scan
 | | `search3` | `v0.1` | 艺术家/专辑/曲目综合搜索 / Search artists, albums, and songs |
 | | `getArtistInfo2` / `getAlbumInfo2` | `v0.2` | 艺术家/专辑扩展信息占位兼容 / Extended artist/album info |
 | | `getTopSongs` | `v0.2` (`v0.8` 实装) | 按用户播放次数返回艺术家热门曲目 / Artist top songs by play count |
-| | `getSimilarSongs2` | `v0.2` | 相似曲目占位兼容 / Similar songs compatibility |
+| | `getSimilarSongs` / `getSimilarSongs2` | `v0.9.2` 实装 | 本地多信号相似曲目与歌手电台推荐 / Local multi-signal similar songs & artist radio |
 | **播放与媒体 / Streaming** | `stream` | `v0.1` (`v0.9` 可拖动缓存) | 音频流播放、Range 206、CUE 切片与按策略转码 / Audio streaming, CUE slicing & seekable transcode cache |
 | | `download` | `v0.8` (`v0.9` 在线歌词) | 歌曲下载（单轨直出，CUE 切 FLAC/流复制，自动写入 `LYRICS` 标签） / Download track with `LYRICS` |
 | | `getCoverArt` | `v0.1` (`v0.7` 指纹) | 专辑/曲目封面提取与指纹缓存 / Cover art extraction & fingerprint cache |

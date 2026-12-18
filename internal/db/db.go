@@ -79,6 +79,7 @@ CREATE INDEX IF NOT EXISTS idx_albums_genre       ON albums(genre COLLATE NOCASE
 CREATE INDEX IF NOT EXISTS idx_songs_album_order  ON songs(album_id, disc_no, track_no, id);
 CREATE INDEX IF NOT EXISTS idx_songs_artist_id    ON songs(artist_id);
 CREATE INDEX IF NOT EXISTS idx_songs_source_path  ON songs(source_path);
+CREATE INDEX IF NOT EXISTS idx_songs_genre_id     ON songs(genre COLLATE NOCASE, id);
 `
 
 const userSchemaSQL = `

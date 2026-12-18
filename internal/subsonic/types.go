@@ -35,6 +35,7 @@ type Response struct {
 	Song                  *Child                  `xml:"song,omitempty" json:"song,omitempty"`
 	RandomSongs           *SongsList              `xml:"randomSongs,omitempty" json:"randomSongs,omitempty"`
 	SongsByGenre          *SongsList              `xml:"songsByGenre,omitempty" json:"songsByGenre,omitempty"`
+	SimilarSongs          *SongsList              `xml:"similarSongs,omitempty" json:"similarSongs,omitempty"`
 	SimilarSongs2         *SongsList              `xml:"similarSongs2,omitempty" json:"similarSongs2,omitempty"`
 	TopSongs              *SongsList              `xml:"topSongs,omitempty" json:"topSongs,omitempty"`
 	Genres                *Genres                 `xml:"genres,omitempty" json:"genres,omitempty"`
