@@ -68,13 +68,13 @@ func (s *Server) handleSimilarSongsCommon(w http.ResponseWriter, r *http.Request
 
 	var children []Child
 	if seed != nil {
-		songs, err := s.recommendSimilarSongs(user, seed, count)
+		songs, prefs, err := s.recommendSimilarSongs(user, seed, count)
 		if err != nil {
 			slog.Error("getSimilarSongs recommend failed", "id", rawID, "err", err)
 			s.writeResponse(w, r, errResponse(0, err.Error()))
 			return
 		}
-		children = s.songsToChildren(r, songs)
+		children = s.similarSongsToChildren(r, songs, prefs)
 	}
 
 	resp := okResponse()
@@ -185,54 +185,121 @@ func (s *Server) buildArtistSeed(artistID int64) (*similarSeed, error) {
 	if err != nil || ar == nil {
 		return nil, err
 	}
+	// Sample both albums owned by this artist AND songs credited to this artist
+	// (critical for compilation / doujin-circle artists whose albums belong to Various Artists or a circle).
 	albums, _ := s.store.ListAlbumsByArtist(ar.ID)
+	songs, _ := s.store.ListSongsByArtistPivot(ar.ID, "", 0, 50)
+
+	albumIDSet := make(map[int64]bool, len(albums)+len(songs))
+	albumIDs := make([]int64, 0, len(albums)+len(songs))
+	for _, alb := range albums {
+		if !albumIDSet[alb.ID] {
+			albumIDSet[alb.ID] = true
+			albumIDs = append(albumIDs, alb.ID)
+		}
+	}
+	for _, sg := range songs {
+		if !albumIDSet[sg.AlbumID] {
+			albumIDSet[sg.AlbumID] = true
+			albumIDs = append(albumIDs, sg.AlbumID)
+		}
+	}
+	albumDirMap, _ := s.store.LookupAlbumDirPaths(albumIDs)
+
 	genreFreq := make(map[string]int)
 	l1Freq := make(map[string]int)
 	l2Freq := make(map[string]int)
+	aaFreq := make(map[string]int)
 	var years []int
-	for _, alb := range albums {
-		if g := strings.TrimSpace(alb.Genre); g != "" {
+	var durSum float64
+	durCount := 0
+	vocalCount := 0
+
+	for _, sg := range songs {
+		if g := strings.TrimSpace(sg.Genre); g != "" {
 			genreFreq[g]++
 		}
-		if alb.Year > 0 {
-			years = append(years, alb.Year)
+		if sg.Year > 0 {
+			years = append(years, sg.Year)
 		}
-		l1, l2 := extractMediaDirLevels(s.cfg.MediaRoot, alb.DirPath)
-		if l1 != "" {
-			l1Freq[l1]++
+		if sg.DurationSec > 0 {
+			durSum += sg.DurationSec
+			durCount++
 		}
-		if l2 != "" {
-			l2Freq[l2]++
+		if !isInstrumentalTitle(sg.Title) {
+			vocalCount++
+		}
+		if aa := strings.TrimSpace(sg.AlbumArtist); aa != "" && !strings.EqualFold(aa, "Various Artists") {
+			aaFreq[aa]++
+		}
+		if dir := albumDirMap[sg.AlbumID]; dir != "" {
+			l1, l2 := extractMediaDirLevels(s.cfg.MediaRoot, dir)
+			if l1 != "" {
+				l1Freq[l1]++
+			}
+			if l2 != "" {
+				l2Freq[l2]++
+			}
 		}
 	}
+	// Supplement from artist-owned albums if songs lacked metadata.
+	for _, alb := range albums {
+		if len(genreFreq) == 0 {
+			if g := strings.TrimSpace(alb.Genre); g != "" {
+				genreFreq[g]++
+			}
+		}
+		if len(years) == 0 && alb.Year > 0 {
+			years = append(years, alb.Year)
+		}
+		if len(l1Freq) == 0 {
+			l1, l2 := extractMediaDirLevels(s.cfg.MediaRoot, alb.DirPath)
+			if l1 != "" {
+				l1Freq[l1]++
+			}
+			if l2 != "" {
+				l2Freq[l2]++
+			}
+		}
+	}
+
 	topGenre := mostFrequentKey(genreFreq)
 	topL1 := mostFrequentKey(l1Freq)
 	topL2 := mostFrequentKey(l2Freq)
+	topAA := mostFrequentKey(aaFreq)
+	if topAA == "" {
+		topAA = strings.TrimSpace(ar.Name)
+	}
 	medYear := 0
 	if len(years) > 0 {
 		sort.Ints(years)
 		medYear = years[len(years)/2]
+	}
+	avgDur := 240.0
+	if durCount > 0 {
+		avgDur = durSum / float64(durCount)
 	}
 
 	return &similarSeed{
 		isArtistRadio:  true,
 		artistID:       ar.ID,
 		baseArtist:     db.NormalizeMeta(stripFeatSuffix(ar.Name)),
-		albumArtist:    strings.TrimSpace(ar.Name),
+		albumArtist:    topAA,
 		primaryGenre:   topGenre,
 		genreTokens:    splitGenreTokens(topGenre),
 		year:           medYear,
-		durationSec:    240,
-		isInstrumental: false,
+		durationSec:    avgDur,
+		isInstrumental: len(songs) > 0 && vocalCount == 0,
 		dirLevel1:      topL1,
 		dirLevel2:      topL2,
 	}, nil
 }
 
-func (s *Server) recommendSimilarSongs(user string, seed *similarSeed, count int) ([]db.SongRecord, error) {
+func (s *Server) recommendSimilarSongs(user string, seed *similarSeed, count int) ([]db.SongRecord, db.SongUserPrefs, error) {
+	var emptyPrefs db.SongUserPrefs
 	maxID, err := s.store.GetMaxSongID()
 	if err != nil || maxID == 0 {
-		return nil, err
+		return nil, emptyPrefs, err
 	}
 	pivotID := int64(1)
 	if maxID > 1 {
@@ -303,27 +370,27 @@ func (s *Server) recommendSimilarSongs(user string, seed *similarSeed, count int
 		}
 	}
 
-	// Batch-load album dir_paths and user preferences for candidate scoring.
+	// Batch-load album dir_paths and candidate-only user preferences (O(candidates), no full library scan).
 	albumIDSet := make(map[int64]bool, len(candMap))
 	albumIDs := make([]int64, 0, len(candMap))
+	candSlice := make([]db.SongRecord, 0, len(candMap))
 	for _, sg := range candMap {
+		candSlice = append(candSlice, sg)
 		if !albumIDSet[sg.AlbumID] {
 			albumIDSet[sg.AlbumID] = true
 			albumIDs = append(albumIDs, sg.AlbumID)
 		}
 	}
 	albumDirMap, _ := s.store.LookupAlbumDirPaths(albumIDs)
-	starredMap, _ := s.store.GetStarredIDMap(user, "song")
-	ratingsMap, _ := s.store.GetRatingsIDMap(user, "song")
-	playStatsMap, _ := s.store.GetPlayStatsIDMap(user)
+	prefs, _ := s.store.LookupSongUserPrefsForSongs(user, candSlice)
 
 	// Phase 2: Hard filtering & multi-dimensional scoring.
 	scored := make([]scoredCandidate, 0, len(candMap))
-	for _, cand := range candMap {
-		if !passesSimilarHygiene(seed, cand, ratingsMap[cand.ID]) {
+	for _, cand := range candSlice {
+		if !passesSimilarHygiene(seed, cand, prefs.Ratings[cand.ID]) {
 			continue
 		}
-		score := scoreSimilarCandidate(seed, cand, s.cfg.MediaRoot, albumDirMap[cand.AlbumID], inPlaylist[cand.ID], starredMap[cand.ID] != "", ratingsMap[cand.ID], playStatsMap[cand.ID].PlayCount)
+		score := scoreSimilarCandidate(seed, cand, s.cfg.MediaRoot, albumDirMap[cand.AlbumID], inPlaylist[cand.ID], prefs.Starred[cand.ID] != "", prefs.Ratings[cand.ID], prefs.Stats[cand.ID].PlayCount)
 		// Controlled jitter (±8 pts) so repeated "Start Radio" calls feel fresh within the same neighborhood.
 		jitter := (rand.Float64()*2.0 - 1.0) * 8.0
 		scored = append(scored, scoredCandidate{
@@ -342,7 +409,39 @@ func (s *Server) recommendSimilarSongs(user string, seed *similarSeed, count int
 
 	// Phase 3: Quota selection + anti-clumping interleaving.
 	selected := selectWithQuotas(seed, scored, count)
-	return interleaveSimilarSongs(selected), nil
+	return interleaveSimilarSongs(selected), prefs, nil
+}
+
+func (s *Server) similarSongsToChildren(r *http.Request, songs []db.SongRecord, prefs db.SongUserPrefs) []Child {
+	if len(songs) == 0 {
+		return nil
+	}
+	albumIDSet := make(map[int64]bool, len(songs))
+	albumIDs := make([]int64, 0, len(songs))
+	for _, sg := range songs {
+		if !albumIDSet[sg.AlbumID] {
+			albumIDSet[sg.AlbumID] = true
+			albumIDs = append(albumIDs, sg.AlbumID)
+		}
+	}
+	coverMap, _ := s.store.LookupAlbumCoverIDs(albumIDs)
+	whitelisted := s.isWhitelisted(r)
+	out := make([]Child, 0, len(songs))
+	for _, sg := range songs {
+		c := s.toChild(sg, coverMap[sg.AlbumID], whitelisted)
+		if ts, ok := prefs.Starred[sg.ID]; ok {
+			c.Starred = ts
+		}
+		if rt, ok := prefs.Ratings[sg.ID]; ok {
+			c.UserRating = rt
+		}
+		if ps, ok := prefs.Stats[sg.ID]; ok {
+			c.PlayCount = ps.PlayCount
+			c.Played = ps.LastPlayedAt
+		}
+		out = append(out, c)
+	}
+	return out
 }
 
 func passesSimilarHygiene(seed *similarSeed, cand db.SongRecord, userRating int) bool {

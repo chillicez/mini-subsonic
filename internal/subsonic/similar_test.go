@@ -150,4 +150,31 @@ func TestGetSimilarSongsAndSimilarSongs2(t *testing.T) {
 	if rec3.Code != http.StatusOK {
 		t.Fatalf("expected 200 for unknown id, got %d", rec3.Code)
 	}
+
+	// 4. Compilation-only artist (no album owned directly by this artist) in getSimilarSongs2
+	tx2, _ := store.DB.Begin()
+	arVA, _ := db.UpsertArtist(tx2, "Various Artists")
+	arGuest, _ := db.UpsertArtist(tx2, "ChromatoneGuest")
+	arTrancePeer, _ := db.UpsertArtist(tx2, "TrancePeer")
+	albComp, _ := db.UpsertAlbum(tx2, db.AlbumRecord{ArtistID: arVA, Name: "Trance Comp", ArtistName: "Various Artists", DirPath: filepath.Join(mediaRoot, "VGM", "TranceComp"), Year: 2004, Genre: "Trance", SongCount: 3})
+	_, _ = db.UpsertSong(tx2, db.SongRecord{AlbumID: albComp, ArtistID: arGuest, SourcePath: filepath.Join(mediaRoot, "VGM", "TranceComp", "01.flac"), Title: "Cryonic", Artist: "ChromatoneGuest", Album: "Trance Comp", AlbumArtist: "Various Artists", Year: 2004, Genre: "Trance", DurationSec: 300, Suffix: "flac", ContentType: "audio/flac", ContentFP: "fp_comp_1"})
+	_, _ = db.UpsertSong(tx2, db.SongRecord{AlbumID: albComp, ArtistID: arTrancePeer, SourcePath: filepath.Join(mediaRoot, "VGM", "TranceComp", "02.flac"), Title: "Peer Trance 1", Artist: "TrancePeer", Album: "Trance Comp", AlbumArtist: "Various Artists", Year: 2004, Genre: "Trance", DurationSec: 310, Suffix: "flac", ContentType: "audio/flac", ContentFP: "fp_comp_2"})
+	_, _ = db.UpsertSong(tx2, db.SongRecord{AlbumID: albComp, ArtistID: arTrancePeer, SourcePath: filepath.Join(mediaRoot, "VGM", "TranceComp", "03.flac"), Title: "Peer Trance 2", Artist: "TrancePeer", Album: "Trance Comp", AlbumArtist: "Various Artists", Year: 2004, Genre: "Trance", DurationSec: 320, Suffix: "flac", ContentType: "audio/flac", ContentFP: "fp_comp_3"})
+	_ = tx2.Commit()
+
+	req4 := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/rest/getSimilarSongs2.view?u=admin&v=1.16.1&c=test&f=json&id=%d&count=5", arGuest), nil)
+	rec4 := httptest.NewRecorder()
+	h.ServeHTTP(rec4, req4)
+	var out4 map[string]any
+	_ = json.Unmarshal(rec4.Body.Bytes(), &out4)
+	rawSongs4 := out4["subsonic-response"].(map[string]any)["similarSongs2"].(map[string]any)["song"].([]any)
+	foundTrancePeer := false
+	for _, item := range rawSongs4 {
+		if item.(map[string]any)["artist"] == "TrancePeer" {
+			foundTrancePeer = true
+		}
+	}
+	if !foundTrancePeer {
+		t.Fatalf("expected compilation-only artist radio to find TrancePeer, got %+v", rawSongs4)
+	}
 }
