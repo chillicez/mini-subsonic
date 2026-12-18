@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.9.2 (2026-12-18)
+## v0.9.2 (2026-12-19)
 
 ### 中文
 - **本地多信号相似电台（`/rest/getSimilarSongs` 与 `/rest/getSimilarSongs2`）**：
@@ -19,6 +19,8 @@
   - 当客户端在请求有损 CUE 分轨时传入 `format=raw`（或白名单/同格式不降码率播放）时，改为按源文件格式使用 `ffmpeg -c:a copy` 无损流复制切片，不再错误膨胀转码为无损 FLAC（避免体积膨胀 10 倍与多余 CPU 开销）。
 - **CUE 整轨曲尾智能预缓存下一轨（Gapless 兜底）**：
   - 当客户端直接拖动/请求某首 CUE 分轨最后 8 秒内的数据、且该曲非整轨最后一轨时，启动 **3 秒单客户端防抖观察窗口**：若期间客户端未请求其他歌曲（兼容歌单/随机模式）也未拖回前段，且下一轨尚未缓存，则通过**全局容量 1 非阻塞信号量** + `transcodeFlightGroup` 合并在后台提前切片缓存下一轨（已启动或已落盘的缓存不因后续切歌被取消或删除）。
+- **Docker Compose 默认非 root 运行**：
+  - `docker-compose.yml` 示例默认以 `user: "1000:100"` 非 root 身份运行容器。
 
 ### English
 - **Local Multi-Signal Similar Radio (`/rest/getSimilarSongs` & `/rest/getSimilarSongs2`)**:
@@ -37,6 +39,8 @@
   - When clients request lossy CUE-split tracks (e.g. MP3 DJ mixes) with `format=raw` (or whitelisted/same-format playback without downscaling), `stream` now slices via `ffmpeg -c:a copy` instead of re-encoding into FLAC, avoiding 10x cache bloat and unnecessary CPU usage.
 - **Debounced Next-Track Prefetch for CUE Tail Seeks (Gapless Guard)**:
   - When a client seeks into the final 8 seconds of a non-final CUE track, starts a **3s per-client debounce window**: if the client neither requests another track (preserving playlist/shuffle behavior) nor seeks back, and the next CUE track is not yet cached, prefetches it asynchronously via a **global capacity-1 non-blocking semaphore** and `transcodeFlightGroup` deduplication (in-progress or completed prefetches are never canceled or deleted if the client switches tracks).
+- **Non-Root Default in Docker Compose**:
+  - Updated `docker-compose.yml` example to run as non-root `user: "1000:100"`.
 
 ---
 

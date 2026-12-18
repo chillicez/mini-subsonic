@@ -23,8 +23,8 @@
   - 支持内嵌 `CUESHEET`、按需外部 `.cue` 回退与超长有损 Mix 自动拆轨；原生兼容 UTF-8 / UTF-16 / Shift-JIS / GB18030 及老式 MP3 的 ID3v1 编码自动修复。
   - 支持目录内 `.nomedia` 文件递归排除。
 - **智能转码、白名单与可拖动缓存**
-  - 支持 `lossless` / `all` / `none` 转码策略（`opus` / `mp3`），支持 IP/CIDR 不转码白名单与移动网络平滑切换（`smooth`）。
-  - 内置 `/cache/transcode` 落地缓存与自动 LRU 淘汰，CUE 切片与转码流完整支持 `Range 206` 进度条任意拖动。
+  - 支持 `lossless` / `all` / `none` 转码策略（`opus` / `mp3`），支持 IP/CIDR 不转码白名单与移动网络平滑切换（`smooth`）；`.tak` / `.ape` / `.tta` 自动无损解码为 FLAC。
+  - 内置 `/cache/transcode` 落地缓存与自动 LRU 淘汰，支持 `Range 206` 进度条任意拖动与 CUE 曲尾智能预缓存（Gapless 兜底）。
 - **完整歌词与下载支持**
   - 支持内嵌标签、CUE 分轨歌词、外置 `.lrc` 与可选在线歌词检索（`LRCLIB` / `Lyrica` 聚合源 + 指纹缓存），兼容同步/非同步歌词与 `[offset]` 自动换算。
   - 支持 `/rest/download` 歌曲下载（单轨直出原文件，CUE 切片导出无损 FLAC 或有损流复制，并自动写入 `LYRICS` 标签）。
@@ -89,8 +89,8 @@ A lightweight personal **Subsonic / OpenSubsonic** compatible music backend buil
   - Embedded `CUESHEET`, on-demand external `.cue` fallback, and long lossy mix splitting; automatic UTF-8 / UTF-16 / Shift-JIS / GB18030 detection plus legacy MP3 ID3v1 charset recovery.
   - Recursive `.nomedia` directory exclusion.
 - **Smart Transcoding, Whitelist & Seekable Cache**
-  - `lossless` / `all` / `none` transcoding (`opus` / `mp3`), IP/CIDR direct-play whitelist, and smooth network switching (`smooth`) between Wi-Fi and cellular.
-  - File-backed `/cache/transcode` with automatic LRU eviction gives CUE slices and transcoded streams full `Range 206` seekbar support.
+  - `lossless` / `all` / `none` transcoding (`opus` / `mp3`), IP/CIDR direct-play whitelist, smooth network switching (`smooth`), and automatic lossless FLAC decoding for `.tak` / `.ape` / `.tta`.
+  - File-backed `/cache/transcode` with automatic LRU eviction gives full `Range 206` seekbar support and debounced CUE next-track prefetch for gapless playback.
 - **Full Lyrics & Download Support**
   - Embedded tags, CUE per-track lyrics, external `.lrc`, and optional online lyrics lookup (`LRCLIB` / `Lyrica` + fingerprint cache) with synced/unsynced output and `[offset]` normalization.
   - `/rest/download` serves original single tracks or lossless FLAC / stream-copied CUE slices with embedded `LYRICS` tags.
@@ -164,13 +164,13 @@ docker compose exec mini-subsonic mini-subsonic scan
 | | `getArtistInfo2` / `getAlbumInfo2` | `v0.2` | 艺术家/专辑扩展信息占位兼容 / Extended artist/album info |
 | | `getTopSongs` | `v0.2` (`v0.8` 实装) | 按用户播放次数返回艺术家热门曲目 / Artist top songs by play count |
 | | `getSimilarSongs` / `getSimilarSongs2` | `v0.9.2` 实装 | 本地多信号相似曲目与歌手电台推荐 / Local multi-signal similar songs & artist radio |
-| **播放与媒体 / Streaming** | `stream` | `v0.1` (`v0.9` 可拖动缓存) | 音频流播放、Range 206、CUE 切片与按策略转码 / Audio streaming, CUE slicing & seekable transcode cache |
+| **播放与媒体 / Streaming** | `stream` | `v0.1` (`v0.9.2` 预取) | 音频流播放、Range 206、CUE 切片/尾段预取与按策略转码 / Audio streaming, CUE slicing/prefetch & seekable cache |
 | | `download` | `v0.8` (`v0.9` 在线歌词) | 歌曲下载（单轨直出，CUE 切 FLAC/流复制，自动写入 `LYRICS` 标签） / Download track with `LYRICS` |
 | | `getCoverArt` | `v0.1` (`v0.7` 指纹) | 专辑/曲目封面提取与指纹缓存 / Cover art extraction & fingerprint cache |
 | | `scrobble` | `v0.2` (`v0.8` 统计) | 播放记录上报与统计 / Playback scrobble & stats |
 | | `getNowPlaying` | `v0.2` | 当前正在播放占位兼容 / Now playing compatibility |
-| **歌词 / Lyrics** | `getLyrics` | `v0.6` (`v0.9` 在线检索) | 传统歌词接口（本地 + LRCLIB 缓存） / Legacy lyrics endpoint |
-| | `getLyricsBySongId` | `v0.6` (`v0.9` 在线检索) | OpenSubsonic `songLyrics` v1 同步/非同步歌词 / Structured synced & unsynced lyrics |
+| **歌词 / Lyrics** | `getLyrics` | `v0.6` (`v0.9.2` Lyrica) | 传统歌词接口（本地 + `LRCLIB` / `Lyrica` 缓存） / Legacy lyrics endpoint |
+| | `getLyricsBySongId` | `v0.6` (`v0.9.2` Lyrica) | OpenSubsonic `songLyrics` v1 同步/非同步歌词（本地 + 在线缓存与定期复检） / Structured synced & unsynced lyrics |
 | **书签与队列 / Bookmarks & Queue** | `getPlayQueue` / `savePlayQueue` | `v0.5` (`v0.8` 持久化) | 跨设备播放队列持久化 / Persistent cross-device play queue |
 | | `getBookmarks` | `v0.2` (`v0.7` 持久化) | 获取断点续播书签 / List playback bookmarks |
 | | `createBookmark` / `deleteBookmark` | `v0.7` | 创建与删除持久化书签 / Create & delete persistent bookmarks |
