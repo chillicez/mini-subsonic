@@ -112,7 +112,7 @@ func (s *Server) loadSongLyrics(ctx context.Context, song *db.SongRecord) string
 		if !s.shouldRefreshPlainCache(cached, modTime) {
 			return cached
 		}
-		// Plain cached lyrics >= 15 days old with online lyrics enabled: attempt synced upgrade (falls back to cached).
+		// Plain cached lyrics >= 7 days old with online lyrics enabled: attempt synced upgrade (falls back to cached).
 		return s.fetchOnlineLyrics(ctx, song)
 	}
 	if raw := s.fetchOnlineLyrics(ctx, song); raw != "" {

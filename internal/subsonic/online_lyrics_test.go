@@ -456,24 +456,24 @@ func TestLyricsMissCacheMonthlyExpiryAndPermanentInstrumental(t *testing.T) {
 	}
 	vocalMiss := filepath.Join(lyricsDir, "fp_vocal_miss.miss")
 
-	// 2. Within 30 days (20 days old) -> negative cache hit, no re-search (hits stays 1)
-	old20 := time.Now().Add(-20 * 24 * time.Hour)
-	if err := os.Chtimes(vocalMiss, old20, old20); err != nil {
+	// 2. Within 7 days (5 days old) -> negative cache hit, no re-search (hits stays 1)
+	old5 := time.Now().Add(-5 * 24 * time.Hour)
+	if err := os.Chtimes(vocalMiss, old5, old5); err != nil {
 		t.Fatal(err)
 	}
 	reqLyr(idVocal)
 	if hits.Load() != 1 {
-		t.Fatalf("expected 20-day .miss to stay valid, got hits=%d", hits.Load())
+		t.Fatalf("expected 5-day .miss to stay valid, got hits=%d", hits.Load())
 	}
 
-	// 3. Past 30 days (31 days old) -> re-searches, still missing, refreshes .miss mtime to now (hits=2)
-	old31 := time.Now().Add(-31 * 24 * time.Hour)
-	if err := os.Chtimes(vocalMiss, old31, old31); err != nil {
+	// 3. Past 7 days (8 days old) -> re-searches, still missing, refreshes .miss mtime to now (hits=2)
+	old8 := time.Now().Add(-8 * 24 * time.Hour)
+	if err := os.Chtimes(vocalMiss, old8, old8); err != nil {
 		t.Fatal(err)
 	}
 	reqLyr(idVocal)
 	if hits.Load() != 2 {
-		t.Fatalf("expected expired 31-day .miss to trigger re-search, got hits=%d", hits.Load())
+		t.Fatalf("expected expired 8-day .miss to trigger re-search, got hits=%d", hits.Load())
 	}
 	st, err := os.Stat(vocalMiss)
 	if err != nil {
@@ -483,9 +483,9 @@ func TestLyricsMissCacheMonthlyExpiryAndPermanentInstrumental(t *testing.T) {
 		t.Fatalf("expected .miss mtime refreshed to now, got %v", st.ModTime())
 	}
 
-	// 4. Past 30 days again, now lyrics exist -> writes .lrc and removes .miss (hits=3)
+	// 4. Past 7 days again, now lyrics exist -> writes .lrc and removes .miss (hits=3)
 	returnFound.Store(true)
-	if err := os.Chtimes(vocalMiss, old31, old31); err != nil {
+	if err := os.Chtimes(vocalMiss, old8, old8); err != nil {
 		t.Fatal(err)
 	}
 	reqLyr(idVocal)
@@ -586,19 +586,19 @@ func TestPlainLyricsCache15DayUpgradeWithSimilarityCheck(t *testing.T) {
 		return sl["synced"] == true
 	}
 
-	// 1. Plain cache 10 days old (< 15 days) -> no refresh (hits=0)
-	old10 := time.Now().Add(-10 * 24 * time.Hour)
-	_ = os.Chtimes(lrcPath, old10, old10)
+	// 1. Plain cache 5 days old (< 7 days) -> no refresh (hits=0)
+	old5 := time.Now().Add(-5 * 24 * time.Hour)
+	_ = os.Chtimes(lrcPath, old5, old5)
 	if getSyncedFlag() {
 		t.Fatalf("expected unsynced cached lyrics")
 	}
 	if hits.Load() != 0 {
-		t.Fatalf("expected 0 provider hits for 10-day plain cache, got %d", hits.Load())
+		t.Fatalf("expected 0 provider hits for 5-day plain cache, got %d", hits.Load())
 	}
 
-	// 2. Plain cache 16 days old, provider returns mismatched synced lyrics -> rejected, keeps plain, mtime refreshed (hits=1)
-	old16 := time.Now().Add(-16 * 24 * time.Hour)
-	_ = os.Chtimes(lrcPath, old16, old16)
+	// 2. Plain cache 8 days old, provider returns mismatched synced lyrics -> rejected, keeps plain, mtime refreshed (hits=1)
+	old8 := time.Now().Add(-8 * 24 * time.Hour)
+	_ = os.Chtimes(lrcPath, old8, old8)
 	mode.Store(0)
 	if getSyncedFlag() {
 		t.Fatalf("expected mismatched synced lyrics to be rejected and keep plain")
@@ -616,8 +616,8 @@ func TestPlainLyricsCache15DayUpgradeWithSimilarityCheck(t *testing.T) {
 		t.Fatalf("expected no immediate re-query after bumped mtime, got hits=%d", hits.Load())
 	}
 
-	// 3. Plain cache 16 days old again, provider returns matching synced lyrics -> upgraded! (hits=2)
-	_ = os.Chtimes(lrcPath, old16, old16)
+	// 3. Plain cache 8 days old again, provider returns matching synced lyrics -> upgraded! (hits=2)
+	_ = os.Chtimes(lrcPath, old8, old8)
 	mode.Store(1)
 	if !getSyncedFlag() {
 		t.Fatalf("expected matching synced lyrics to replace plain cache")

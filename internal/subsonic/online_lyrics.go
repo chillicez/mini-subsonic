@@ -29,9 +29,9 @@ const (
 	onlineLyricsRequestTimeout = 5 * time.Second
 	lyricaTotalTimeout         = 20 * time.Second
 	lyricaRequestTimeout       = 12 * time.Second
-	onlineLyricsMissTTL                   = 30 * 24 * time.Hour // 1 month for non-instrumental tracks
-	onlineLyricsPlainRefreshTTL           = 15 * 24 * time.Hour // 15 days before re-checking cached plain lyrics for synced upgrade
-	onlineLyricsPlainUpgradeMinSimilarity = 0.70                // minimum bigram Dice similarity to replace cached plain lyrics with synced LRC
+	onlineLyricsMissTTL                   = 7 * 24 * time.Hour // 7 days for non-instrumental tracks
+	onlineLyricsPlainRefreshTTL           = 7 * 24 * time.Hour // 7 days before re-checking cached plain lyrics for synced upgrade
+	onlineLyricsPlainUpgradeMinSimilarity = 0.70               // minimum bigram Dice similarity to replace cached plain lyrics with synced LRC
 	lrclibSyncedDurTolerance   = 5.0  // seconds: strict for synced LRC timestamps
 	lrclibPlainDurTolerance    = 60.0 // seconds: relaxed for unsynced plain lyrics
 )
@@ -438,7 +438,7 @@ func isSyncedLRC(text string) bool {
 }
 
 // shouldRefreshPlainCache reports whether a cached lyrics entry is unsynced plain text
-// older than 15 days and eligible for an online synced-lyrics upgrade check.
+// older than 7 days and eligible for an online synced-lyrics upgrade check.
 func (s *Server) shouldRefreshPlainCache(text string, modTime time.Time) bool {
 	if !s.cfg.OnlineLyricsEnabled || s.lyricsProvider == nil {
 		return false
@@ -548,7 +548,7 @@ func writeFileAtomic(path string, data []byte) error {
 }
 
 // fetchOnlineLyrics fetches lyrics via configured provider with singleflight deduplication,
-// fingerprint disk caching, negative (.miss) caching, 15-day plain-to-synced upgrade checks, and bounded timeout.
+// fingerprint disk caching, negative (.miss) caching, 7-day plain-to-synced upgrade checks, and bounded timeout.
 func (s *Server) fetchOnlineLyrics(ctx context.Context, song *db.SongRecord) string {
 	if !s.cfg.OnlineLyricsEnabled || s.lyricsProvider == nil || song == nil {
 		return ""
@@ -617,7 +617,7 @@ func (s *Server) fetchOnlineLyrics(ctx context.Context, song *db.SongRecord) str
 					)
 					return lyrics
 				}
-				// Low similarity: keep existing plain lyrics and bump mtime for another 15 days.
+				// Low similarity: keep existing plain lyrics and bump mtime for another 7 days.
 				if lrcPath != "" {
 					_ = os.Chtimes(lrcPath, now, now)
 				}
@@ -631,7 +631,7 @@ func (s *Server) fetchOnlineLyrics(ctx context.Context, song *db.SongRecord) str
 				)
 				return existingPlain
 			}
-			// Still plain or not found: keep existing plain lyrics and bump mtime for another 15 days.
+			// Still plain or not found: keep existing plain lyrics and bump mtime for another 7 days.
 			if lrcPath != "" {
 				_ = os.Chtimes(lrcPath, now, now)
 			}
