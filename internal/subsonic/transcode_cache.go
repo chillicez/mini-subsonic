@@ -237,8 +237,8 @@ func (s *Server) pruneTranscodeCache() {
 }
 
 const (
-	cuePrefetchTailWindowSec = 20.0
-	cuePrefetchDebounceDelay = 2500 * time.Millisecond
+	cuePrefetchTailWindowSec = 8.0
+	cuePrefetchDebounceDelay = 3000 * time.Millisecond
 	cuePrefetchMinTailProbe  = 64 * 1024 // ignore tiny trailing ID3v1/APE tag probes at very end of file
 )
 

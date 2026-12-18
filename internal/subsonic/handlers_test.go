@@ -1213,7 +1213,7 @@ func TestCueNextTrackPrefetchDebounceAndCancel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected T1 cache file: %v", err)
 	}
-	tailOff := int64(float64(st1.Size()) * 0.80)
+	tailOff := int64(float64(st1.Size()) * 0.90)
 	_ = doRange(t1, fmt.Sprintf("bytes=%d-", tailOff))
 
 	deadline := time.Now().Add(3 * time.Second)
@@ -1229,7 +1229,7 @@ func TestCueNextTrackPrefetchDebounceAndCancel(t *testing.T) {
 
 	// 3. Playlist/other-song cancellation: seek into tail of T2, then immediately request Other song within 100ms -> T3 must NOT be prefetched!
 	st2, _ := os.Stat(t2Path)
-	tailOff2 := int64(float64(st2.Size()) * 0.80)
+	tailOff2 := int64(float64(st2.Size()) * 0.90)
 	_ = doRange(t2, fmt.Sprintf("bytes=%d-", tailOff2))
 	_ = doRange(otherID, "bytes=0-")
 	time.Sleep(250 * time.Millisecond)
