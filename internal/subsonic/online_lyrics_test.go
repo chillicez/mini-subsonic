@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"mini-subsonic/internal/config"
 	"mini-subsonic/internal/db"
@@ -386,5 +387,127 @@ func TestLyricaProviderTimedPlainMissAndMissingBaseURL(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(lyricsDir, "fp_lyr_3.miss")); err != nil {
 		t.Fatalf("expected .miss file on HTTP 200 empty miss: %v", err)
+	}
+}
+
+func TestLyricsMissCacheMonthlyExpiryAndPermanentInstrumental(t *testing.T) {
+	var hits atomic.Int32
+	var returnFound atomic.Bool
+
+	mockLyrica := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if returnFound.Load() {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status": "success",
+				"data": map[string]any{
+					"lyrics": "[00:01.00]Finally found",
+				},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status": "success",
+			"data": map[string]any{
+				"lyrics": "",
+			},
+		})
+	}))
+	defer mockLyrica.Close()
+
+	tmp := t.TempDir()
+	store, err := db.Open(filepath.Join(tmp, "library.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	lyricsDir := filepath.Join(tmp, "lyrics")
+	cfg := config.Default()
+	cfg.MediaRoot = tmp
+	cfg.CoverCacheDir = filepath.Join(tmp, "covers")
+	cfg.LyricsCacheDir = lyricsDir
+	cfg.OnlineLyricsEnabled = true
+	cfg.OnlineLyricsProvider = "lyrica"
+	cfg.LyricaBaseURL = mockLyrica.URL
+
+	srv, err := NewServer(cfg, store, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tx, _ := store.DB.Begin()
+	artID, _ := db.UpsertArtist(tx, "ArtistA")
+	albID, _ := db.UpsertAlbum(tx, db.AlbumRecord{ArtistID: artID, Name: "AlbA", ArtistName: "ArtistA", DirPath: tmp, SongCount: 2})
+	idVocal, _ := db.UpsertSong(tx, db.SongRecord{AlbumID: albID, ArtistID: artID, SourcePath: filepath.Join(tmp, "v.flac"), Title: "Rare Vocal Song", Artist: "ArtistA", Album: "AlbA", DurationSec: 200, Suffix: "flac", ContentType: "audio/flac", ContentFP: "fp_vocal_miss"})
+	idInst, _ := db.UpsertSong(tx, db.SongRecord{AlbumID: albID, ArtistID: artID, SourcePath: filepath.Join(tmp, "i.flac"), Title: "Rare Vocal Song (Off Vocal)", Artist: "ArtistA", Album: "AlbA", DurationSec: 200, Suffix: "flac", ContentType: "audio/flac", ContentFP: "fp_inst_miss"})
+	_ = tx.Commit()
+
+	h := srv.Handler()
+	reqLyr := func(id int64) {
+		req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/rest/getLyricsBySongId.view?u=admin&v=1.16.1&c=test&f=json&id=%d", id), nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+	}
+
+	// 1. Initial lookup on vocal song -> miss, creates .miss (hits=1)
+	reqLyr(idVocal)
+	if hits.Load() != 1 {
+		t.Fatalf("expected 1 hit, got %d", hits.Load())
+	}
+	vocalMiss := filepath.Join(lyricsDir, "fp_vocal_miss.miss")
+
+	// 2. Within 30 days (20 days old) -> negative cache hit, no re-search (hits stays 1)
+	old20 := time.Now().Add(-20 * 24 * time.Hour)
+	if err := os.Chtimes(vocalMiss, old20, old20); err != nil {
+		t.Fatal(err)
+	}
+	reqLyr(idVocal)
+	if hits.Load() != 1 {
+		t.Fatalf("expected 20-day .miss to stay valid, got hits=%d", hits.Load())
+	}
+
+	// 3. Past 30 days (31 days old) -> re-searches, still missing, refreshes .miss mtime to now (hits=2)
+	old31 := time.Now().Add(-31 * 24 * time.Hour)
+	if err := os.Chtimes(vocalMiss, old31, old31); err != nil {
+		t.Fatal(err)
+	}
+	reqLyr(idVocal)
+	if hits.Load() != 2 {
+		t.Fatalf("expected expired 31-day .miss to trigger re-search, got hits=%d", hits.Load())
+	}
+	st, err := os.Stat(vocalMiss)
+	if err != nil {
+		t.Fatalf("expected refreshed .miss file: %v", err)
+	}
+	if time.Since(st.ModTime()) > time.Minute {
+		t.Fatalf("expected .miss mtime refreshed to now, got %v", st.ModTime())
+	}
+
+	// 4. Past 30 days again, now lyrics exist -> writes .lrc and removes .miss (hits=3)
+	returnFound.Store(true)
+	if err := os.Chtimes(vocalMiss, old31, old31); err != nil {
+		t.Fatal(err)
+	}
+	reqLyr(idVocal)
+	if hits.Load() != 3 {
+		t.Fatalf("expected hits=3, got %d", hits.Load())
+	}
+	if _, err := os.Stat(filepath.Join(lyricsDir, "fp_vocal_miss.lrc")); err != nil {
+		t.Fatalf("expected .lrc created after re-search hit: %v", err)
+	}
+	if _, err := os.Stat(vocalMiss); !os.IsNotExist(err) {
+		t.Fatalf("expected .miss removed after .lrc cached, err=%v", err)
+	}
+
+	// 5. Instrumental track -> creates .miss without hitting provider, and even at 60 days old never re-searches
+	reqLyr(idInst)
+	instMiss := filepath.Join(lyricsDir, "fp_inst_miss.miss")
+	old60 := time.Now().Add(-60 * 24 * time.Hour)
+	if err := os.Chtimes(instMiss, old60, old60); err != nil {
+		t.Fatal(err)
+	}
+	reqLyr(idInst)
+	if hits.Load() != 3 {
+		t.Fatalf("expected instrumental .miss to be permanent without provider call, got hits=%d", hits.Load())
 	}
 }

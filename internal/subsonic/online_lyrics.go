@@ -28,7 +28,7 @@ const (
 	onlineLyricsRequestTimeout = 5 * time.Second
 	lyricaTotalTimeout         = 20 * time.Second
 	lyricaRequestTimeout       = 12 * time.Second
-	onlineLyricsMissTTL        = 7 * 24 * time.Hour
+	onlineLyricsMissTTL        = 30 * 24 * time.Hour // 1 month for non-instrumental tracks
 	lrclibSyncedDurTolerance   = 5.0  // seconds: strict for synced LRC timestamps
 	lrclibPlainDurTolerance    = 60.0 // seconds: relaxed for unsynced plain lyrics
 )
@@ -60,7 +60,7 @@ var (
 	}
 
 	// Instrumental / off-vocal markers: skip online lookup so vocal lyrics are not attached to instrumentals.
-	instrumentalTitleRe = regexp.MustCompile(`(?i)(\b(instrumental|off[\s-]*vocal|karaoke|inst\.?)\b|カラオケ|オフボーカル)`)
+	instrumentalTitleRe = regexp.MustCompile(`(?i)(\b(instrumental|off[\s-]*vocal|karaoke|inst\.?)\b|カラオケ|オフボーカル|伴奏|纯音乐|純音樂)`)
 )
 
 // LyricsProvider fetches lyrics from an external online source.
@@ -413,13 +413,17 @@ func (s *Server) readCachedLyrics(song *db.SongRecord) string {
 	return strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(string(data), "\r\n", "\n"), "\r", "\n"))
 }
 
-func (s *Server) isLyricsNegCached(missPath string) bool {
+func (s *Server) isLyricsNegCached(missPath string, song *db.SongRecord) bool {
 	if missPath == "" {
 		return false
 	}
 	st, err := os.Stat(missPath)
 	if err != nil {
 		return false
+	}
+	// Instrumental / off-vocal / karaoke tracks: .miss never expires.
+	if song != nil && isInstrumentalTitle(song.Title) {
+		return true
 	}
 	return time.Since(st.ModTime()) < onlineLyricsMissTTL
 }
@@ -463,7 +467,7 @@ func (s *Server) fetchOnlineLyrics(ctx context.Context, song *db.SongRecord) str
 	if cached := s.readCachedLyrics(song); cached != "" {
 		return cached
 	}
-	if s.isLyricsNegCached(missPath) {
+	if s.isLyricsNegCached(missPath, song) {
 		return ""
 	}
 
@@ -471,7 +475,7 @@ func (s *Server) fetchOnlineLyrics(ctx context.Context, song *db.SongRecord) str
 		if cached := s.readCachedLyrics(song); cached != "" {
 			return cached
 		}
-		if s.isLyricsNegCached(missPath) {
+		if s.isLyricsNegCached(missPath, song) {
 			return ""
 		}
 
