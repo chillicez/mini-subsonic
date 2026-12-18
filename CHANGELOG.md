@@ -13,6 +13,8 @@
 - **在线歌词缓存定期升级与质量比对**：
   - 若 `/cache/lyrics` 中缓存的是**非同步纯文本歌词**且缓存时间超过 **7 天**，开启在线歌词时不会删除原缓存，而是自动重新检索；仅当新结果是同步 LRC 且与原纯文本歌词的字符级二元相似度（Dice 系数）≥ 70% 时才替换升级，否则保留原歌词并刷新缓存时间进入下一个 7 天周期。
   - 缓存的**同步 LRC 歌词**设置 **90 天**复检周期：到期且开启在线歌词时自动重新检索，仅当新结果为同曲同步 LRC（相似度 ≥ 70%）且综合质量分（时长合法性、曲目覆盖度、时间戳行数与毫秒精度）显著高于旧缓存时才替换升级，否则保留原缓存并刷新 90 天周期。
+- **APE / TTA 单轨自动无损解码为 FLAC**：
+  - 将 `.ape`（Monkey's Audio）与 `.tta`（True Audio）纳入与 `.tak` 相同的播放规则：白名单直出或 `transcode_mode=none` 时自动经 `/cache/transcode` 无损解码为 `.flac` 输出（`.wv` WavPack 与 `.wav` PCM 保持原样直出灌流）。
 - **修复有损 CUE 分轨（如 DJ Mix MP3）被误转码为超大 FLAC 的问题**：
   - 当客户端在请求有损 CUE 分轨时传入 `format=raw`（或白名单/同格式不降码率播放）时，改为按源文件格式使用 `ffmpeg -c:a copy` 无损流复制切片，不再错误膨胀转码为无损 FLAC（避免体积膨胀 10 倍与多余 CPU 开销）。
 - **CUE 整轨曲尾智能预缓存下一轨（Gapless 兜底）**：
@@ -29,6 +31,8 @@
 - **Automatic Lyrics Cache Refresh & Quality Comparison**:
   - Cached **unsynced plain-text** `.lrc` files older than **7 days** are kept intact and trigger an online re-check when enabled; the cache is upgraded only when the new result is synced LRC with ≥ 70% character bigram Dice similarity against the cached plain lyrics (otherwise the existing plain lyrics are kept and mtime is refreshed for another 7 days).
   - Cached **synced LRC** files older than **90 days** also trigger an online re-check when enabled; the cache is replaced only when the new result is a matching synced LRC (similarity ≥ 70%) with a meaningfully higher structural quality score (duration validity, song coverage, timed line density, and sub-second precision), otherwise the existing synced LRC is kept for another 90 days.
+- **Auto Lossless FLAC Decoding for `.ape` and `.tta`**:
+  - `.ape` (Monkey's Audio) and `.tta` (True Audio) now follow the same rule as `.tak`, automatically decoding losslessly to `.flac` via `/cache/transcode` on whitelisted LAN / `transcode_mode=none`, while `.wv` (WavPack) and `.wav` (PCM) continue to stream directly.
 - **Fix Lossy CUE Tracks Expanding to Oversized FLAC**:
   - When clients request lossy CUE-split tracks (e.g. MP3 DJ mixes) with `format=raw` (or whitelisted/same-format playback without downscaling), `stream` now slices via `ffmpeg -c:a copy` instead of re-encoding into FLAC, avoiding 10x cache bloat and unnecessary CPU usage.
 - **Debounced Next-Track Prefetch for CUE Tail Seeks (Gapless Guard)**:

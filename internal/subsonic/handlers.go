@@ -378,8 +378,9 @@ func (s *Server) toChild(sg db.SongRecord, coverID string, whitelisted bool) Chi
 		ChannelCount: sg.Channels,
 	}
 	if whitelisted {
-		// Whitelisted local networks receive direct play; CUE/TAK slice to lossless FLAC (or MP3 for lossy mixes).
-		if sg.IsCueTrack || strings.EqualFold(sg.Suffix, "tak") {
+		// Whitelisted local networks receive direct play; CUE and rare lossless formats (TAK/APE/TTA)
+		// decode losslessly to FLAC (or MP3 for lossy mixes), while WV/WAV stream directly.
+		if sg.IsCueTrack || needsLosslessDecode(sg.Suffix) {
 			if isLosslessSong(sg) {
 				c.TranscodedSuffix = "flac"
 				c.TranscodedContentType = "audio/flac"
@@ -410,6 +411,17 @@ func isLosslessSong(sg db.SongRecord) bool {
 	}
 }
 
+// needsLosslessDecode reports rare lossless formats that standard Subsonic clients cannot
+// natively decode over HTTP and should be decoded losslessly to FLAC (while .wv and .wav stream directly).
+func needsLosslessDecode(suffix string) bool {
+	switch strings.ToLower(strings.TrimSpace(suffix)) {
+	case "tak", "ape", "tta":
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Server) shouldTranscodeSong(sg db.SongRecord) bool {
 	switch s.cfg.TranscodeMode {
 	case config.TranscodeAll:
@@ -417,8 +429,8 @@ func (s *Server) shouldTranscodeSong(sg db.SongRecord) bool {
 	case config.TranscodeLossless:
 		return isLosslessSong(sg)
 	case config.TranscodeNone:
-		// TAK and CUE-split tracks still require slicing/decoding for standard clients.
-		return sg.IsCueTrack || strings.EqualFold(sg.Suffix, "tak")
+		// TAK/APE/TTA and CUE-split tracks still require slicing/decoding for standard clients.
+		return sg.IsCueTrack || needsLosslessDecode(sg.Suffix)
 	default:
 		return isLosslessSong(sg)
 	}

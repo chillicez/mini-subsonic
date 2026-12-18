@@ -180,7 +180,7 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	explicitClientParams := reqFormat != "" || maxBitRate > 0
 	whitelisted := s.isWhitelisted(r)
 	positiveRange := hasPositiveByteRange(r)
-	directCapable := !song.IsCueTrack && !strings.EqualFold(song.Suffix, "tak") && timeOffset == 0
+	directCapable := !song.IsCueTrack && !needsLosslessDecode(song.Suffix) && timeOffset == 0
 	now := time.Now()
 
 	// Sticky per-(user, client, song_id) session: keeps in-progress or pre-cached tracks
@@ -218,7 +218,7 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 					maxBitRate = song.BitRate
 				}
 			}
-		} else if (song.IsCueTrack || strings.EqualFold(song.Suffix, "tak")) && !explicitClientParams {
+		} else if (song.IsCueTrack || needsLosslessDecode(song.Suffix)) && !explicitClientParams {
 			if isLosslessSong(*song) {
 				reqFormat = "flac"
 			} else {
@@ -229,7 +229,7 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	}
 
 	needsSliceOrTranscode := song.IsCueTrack ||
-		strings.EqualFold(song.Suffix, "tak") ||
+		needsLosslessDecode(song.Suffix) ||
 		timeOffset > 0 ||
 		(reqFormat != "" && reqFormat != "raw") ||
 		(maxBitRate > 0 && (song.BitRate == 0 || maxBitRate < song.BitRate))
