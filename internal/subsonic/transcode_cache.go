@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -233,4 +234,201 @@ func (s *Server) pruneTranscodeCache() {
 	if evicted > 0 {
 		slog.Info("pruned transcode cache", "evicted_files", evicted, "remaining_mb", total/(1024*1024), "max_mb", maxMB)
 	}
+}
+
+const (
+	cuePrefetchTailWindowSec = 20.0
+	cuePrefetchDebounceDelay = 2500 * time.Millisecond
+	cuePrefetchMinTailProbe  = 64 * 1024 // ignore tiny trailing ID3v1/APE tag probes at very end of file
+)
+
+type prefetchClientKey struct {
+	user   string
+	client string
+}
+
+type pendingPrefetch struct {
+	timer  *time.Timer
+	songID int64
+	seq    uint64
+}
+
+type cuePrefetcher struct {
+	delay   time.Duration
+	sem     chan struct{}
+	mu      sync.Mutex
+	seq     uint64
+	pending map[prefetchClientKey]*pendingPrefetch
+}
+
+func newCuePrefetcher(delay time.Duration) *cuePrefetcher {
+	if delay <= 0 {
+		delay = cuePrefetchDebounceDelay
+	}
+	return &cuePrefetcher{
+		delay:   delay,
+		sem:     make(chan struct{}, 1), // global capacity-1 non-blocking semaphore
+		pending: make(map[prefetchClientKey]*pendingPrefetch),
+	}
+}
+
+// NoteStreamActivity cancels any pending next-track prefetch for (user, client)
+// as soon as the client requests ANY other song (e.g. playlist/shuffle next track or skip).
+func (p *cuePrefetcher) NoteStreamActivity(user, client string, songID int64) {
+	if p == nil {
+		return
+	}
+	ck := prefetchClientKey{user: user, client: client}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if cur, ok := p.pending[ck]; ok && cur.songID != songID {
+		cur.timer.Stop()
+		delete(p.pending, ck)
+	}
+}
+
+// CancelForClient cancels any pending prefetch for (user, client) (e.g. user seeked back to start/middle).
+func (p *cuePrefetcher) CancelForClient(user, client string) {
+	if p == nil {
+		return
+	}
+	ck := prefetchClientKey{user: user, client: client}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if cur, ok := p.pending[ck]; ok {
+		cur.timer.Stop()
+		delete(p.pending, ck)
+	}
+}
+
+// Schedule starts (or resets) a debounced prefetch timer for (user, client).
+func (p *cuePrefetcher) Schedule(user, client string, songID int64, runFn func()) {
+	if p == nil {
+		return
+	}
+	ck := prefetchClientKey{user: user, client: client}
+	p.mu.Lock()
+	if cur, ok := p.pending[ck]; ok {
+		cur.timer.Stop()
+	}
+	p.seq++
+	mySeq := p.seq
+	var entry *pendingPrefetch
+	entry = &pendingPrefetch{
+		songID: songID,
+		seq:    mySeq,
+		timer: time.AfterFunc(p.delay, func() {
+			p.mu.Lock()
+			cur, ok := p.pending[ck]
+			if !ok || cur.seq != mySeq {
+				p.mu.Unlock()
+				return
+			}
+			delete(p.pending, ck)
+			p.mu.Unlock()
+
+			// Global capacity-1 non-blocking semaphore: never stack background ffmpeg processes.
+			select {
+			case p.sem <- struct{}{}:
+				defer func() { <-p.sem }()
+				runFn()
+			default:
+				slog.Debug("skipped next CUE prefetch: background prefetch slot busy", "user", user, "client", client, "song_id", songID)
+			}
+		}),
+	}
+	p.pending[ck] = entry
+	p.mu.Unlock()
+}
+
+func parseRangeStart(r *http.Request) (int64, bool) {
+	hdr := strings.TrimSpace(r.Header.Get("Range"))
+	if !strings.HasPrefix(strings.ToLower(hdr), "bytes=") {
+		return 0, false
+	}
+	spec := strings.TrimSpace(hdr[6:])
+	if first, _, ok := strings.Cut(spec, ","); ok {
+		spec = strings.TrimSpace(first)
+	}
+	startStr, _, ok := strings.Cut(spec, "-")
+	if !ok || strings.TrimSpace(startStr) == "" {
+		return 0, false
+	}
+	start, err := strconv.ParseInt(strings.TrimSpace(startStr), 10, 64)
+	if err != nil || start <= 0 {
+		return 0, false
+	}
+	return start, true
+}
+
+func isWithinTailWindow(rangeStart, totalBytes int64, durationSec float64) bool {
+	if durationSec <= cuePrefetchTailWindowSec || totalBytes <= 0 || rangeStart <= 0 || rangeStart >= totalBytes {
+		return false
+	}
+	// Ignore tiny trailing metadata probes (e.g. last 16KB-64KB for ID3v1/APE tags) on normal-sized files.
+	if totalBytes > cuePrefetchMinTailProbe*4 && totalBytes-rangeStart < cuePrefetchMinTailProbe {
+		return false
+	}
+	remainingSec := durationSec * (1.0 - float64(rangeStart)/float64(totalBytes))
+	return remainingSec <= cuePrefetchTailWindowSec
+}
+
+func (s *Server) maybeScheduleNextCuePrefetch(r *http.Request, user, client string, song *db.SongRecord, cachePath, reqFormat string, maxBitRate int) {
+	if s.cuePrefetcher == nil || song == nil || !song.IsCueTrack || song.DurationSec <= cuePrefetchTailWindowSec {
+		return
+	}
+	if r.Method != http.MethodGet {
+		return
+	}
+	rangeStart, ok := parseRangeStart(r)
+	if !ok {
+		s.cuePrefetcher.CancelForClient(user, client)
+		return
+	}
+	st, err := os.Stat(cachePath)
+	if err != nil || st.Size() <= 0 {
+		return
+	}
+	if !isWithinTailWindow(rangeStart, st.Size(), song.DurationSec) {
+		s.cuePrefetcher.CancelForClient(user, client)
+		return
+	}
+
+	curSong := *song
+	s.cuePrefetcher.Schedule(user, client, curSong.ID, func() {
+		nextSong, err := s.store.GetNextCueSong(curSong.SourcePath, curSong.CueIndex)
+		if err != nil || nextSong == nil {
+			return
+		}
+		nextOutFormat, nextCodecArgs, _ := selectStreamProfile(nextSong, reqFormat, maxBitRate)
+		nextCachePath := s.transcodeCachePath(nextSong, nextOutFormat, maxBitRate)
+		if nextCachePath == "" {
+			return
+		}
+		if st, err := os.Stat(nextCachePath); err == nil && st.Size() > 0 {
+			return
+		}
+
+		nextStart := nextSong.StartSec
+		nextDur := nextSong.DurationSec
+		if nextSong.EndSec.Valid && nextSong.EndSec.Float64 > nextStart {
+			nextDur = nextSong.EndSec.Float64 - nextStart
+		}
+		if nextDur <= 0 {
+			return
+		}
+
+		slog.Info("prefetching next CUE track for gapless playback",
+			"user", user,
+			"client", client,
+			"current_song_id", curSong.ID,
+			"next_song_id", nextSong.ID,
+			"next_title", nextSong.Title,
+			"format", nextOutFormat,
+			"bitrate_kbps", maxBitRate,
+		)
+		if _, _, err := s.ensureTranscodedCacheFile(nextSong, nextOutFormat, nextCodecArgs, maxBitRate, nextStart, nextDur); err != nil {
+			slog.Warn("prefetch next CUE track failed", "next_song_id", nextSong.ID, "err", err)
+		}
+	})
 }

@@ -33,6 +33,7 @@ type Server struct {
 	lyricsFlight     lyricsFlightGroup
 	transcodeFlight  transcodeFlightGroup
 	transcodePruneMu sync.Mutex
+	cuePrefetcher    *cuePrefetcher
 	lyricsProvider   LyricsProvider
 	mux              *http.ServeMux
 
@@ -62,6 +63,7 @@ func NewServer(cfg config.Config, store *db.Store, scanMgr *scanner.Manager) (*S
 		scanMgr:        scanMgr,
 		whitelist:      config.ParseIPWhitelist(cfg.TranscodeWhitelist),
 		streamSessions: newStreamSessionTracker(),
+		cuePrefetcher:  newCuePrefetcher(cuePrefetchDebounceDelay),
 		lyricsProvider: newLyricsProvider(cfg.OnlineLyricsProvider, cfg.LRCLIBBaseURL),
 		mux:            http.NewServeMux(),
 		coverFlights:   make(map[string]*coverCall),

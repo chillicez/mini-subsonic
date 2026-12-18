@@ -1147,3 +1147,103 @@ func TestLossyCueRawDoesNotBloatToFlac(t *testing.T) {
 		}
 	}
 }
+
+func TestCueNextTrackPrefetchDebounceAndCancel(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := db.Open(filepath.Join(tmp, "library.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	txDir := filepath.Join(tmp, "transcode")
+	cfg := config.Default()
+	cfg.MediaRoot = tmp
+	cfg.CoverCacheDir = filepath.Join(tmp, "covers")
+	cfg.TranscodeCacheDir = txDir
+	cfg.TranscodeCacheMaxMB = 64
+	cfg.TranscodeWhitelist = "127.0.0.1"
+	srv, err := NewServer(cfg, store, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Shorten debounce delay for fast unit testing
+	srv.cuePrefetcher = newCuePrefetcher(100 * time.Millisecond)
+
+	// Generate a 3-second MP3 representing a 3-track multi-track file (1s each, labeled as 60s duration in DB for tail-window math)
+	srcMP3 := filepath.Join(tmp, "mix3.mp3")
+	if out, err := exec.Command("ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=3", "-c:a", "libmp3lame", "-b:a", "192k", srcMP3).CombinedOutput(); err != nil {
+		t.Fatalf("generate test mp3: %v (%s)", err, string(out))
+	}
+	otherMP3 := filepath.Join(tmp, "other.mp3")
+	_ = os.WriteFile(otherMP3, []byte("dummy-other-mp3"), 0o644)
+
+	tx, _ := store.DB.Begin()
+	artID, _ := db.UpsertArtist(tx, "Mix DJ")
+	albID, _ := db.UpsertAlbum(tx, db.AlbumRecord{ArtistID: artID, Name: "Mix3", ArtistName: "Mix DJ", DirPath: tmp, SongCount: 4})
+	t1, _ := db.UpsertSong(tx, db.SongRecord{AlbumID: albID, ArtistID: artID, SourcePath: srcMP3, CueIndex: 1, TrackNo: 1, DiscNo: 1, Title: "T1", Artist: "Mix DJ", Album: "Mix3", StartSec: 0, DurationSec: 60, IsCueTrack: true, Suffix: "mp3", ContentType: "audio/mpeg", BitRate: 192, ContentFP: "fp_pref_t1"})
+	t2, _ := db.UpsertSong(tx, db.SongRecord{AlbumID: albID, ArtistID: artID, SourcePath: srcMP3, CueIndex: 2, TrackNo: 2, DiscNo: 1, Title: "T2", Artist: "Mix DJ", Album: "Mix3", StartSec: 1, DurationSec: 60, IsCueTrack: true, Suffix: "mp3", ContentType: "audio/mpeg", BitRate: 192, ContentFP: "fp_pref_t2"})
+	t3, _ := db.UpsertSong(tx, db.SongRecord{AlbumID: albID, ArtistID: artID, SourcePath: srcMP3, CueIndex: 3, TrackNo: 3, DiscNo: 1, Title: "T3", Artist: "Mix DJ", Album: "Mix3", StartSec: 2, DurationSec: 60, IsCueTrack: true, Suffix: "mp3", ContentType: "audio/mpeg", BitRate: 192, ContentFP: "fp_pref_t3"})
+	otherID, _ := db.UpsertSong(tx, db.SongRecord{AlbumID: albID, ArtistID: artID, SourcePath: otherMP3, TrackNo: 4, DiscNo: 1, Title: "Other", Artist: "Mix DJ", Album: "Mix3", DurationSec: 60, IsCueTrack: false, Suffix: "mp3", ContentType: "audio/mpeg", BitRate: 192, ContentFP: "fp_pref_other"})
+	_ = tx.Commit()
+
+	h := srv.Handler()
+	doRange := func(id int64, rangeHdr string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/rest/stream.view?u=blazar&v=1.16.1&c=Symfonium&id=%d", id), nil)
+		req.RemoteAddr = "127.0.0.1:5000"
+		if rangeHdr != "" {
+			req.Header.Set("Range", rangeHdr)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Prime T1 cache from start (bytes=0-) -> must NOT prefetch T2
+	_ = doRange(t1, "bytes=0-1023")
+	time.Sleep(180 * time.Millisecond)
+	t2Path := filepath.Join(txDir, "fp_pref_t2_mp3_192.mp3")
+	if _, err := os.Stat(t2Path); err == nil {
+		t.Fatalf("bytes=0- should NOT trigger T2 prefetch")
+	}
+
+	// 2. Seek into last 20s of T1 (80% of file size) -> after 100ms debounce, T2 MUST be prefetched!
+	t1Path := filepath.Join(txDir, "fp_pref_t1_mp3_192.mp3")
+	st1, err := os.Stat(t1Path)
+	if err != nil {
+		t.Fatalf("expected T1 cache file: %v", err)
+	}
+	tailOff := int64(float64(st1.Size()) * 0.80)
+	_ = doRange(t1, fmt.Sprintf("bytes=%d-", tailOff))
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if st, err := os.Stat(t2Path); err == nil && st.Size() > 0 {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if st, err := os.Stat(t2Path); err != nil || st.Size() == 0 {
+		t.Fatalf("expected T2 to be prefetched after tail seek + debounce, err=%v", err)
+	}
+
+	// 3. Playlist/other-song cancellation: seek into tail of T2, then immediately request Other song within 100ms -> T3 must NOT be prefetched!
+	st2, _ := os.Stat(t2Path)
+	tailOff2 := int64(float64(st2.Size()) * 0.80)
+	_ = doRange(t2, fmt.Sprintf("bytes=%d-", tailOff2))
+	_ = doRange(otherID, "bytes=0-")
+	time.Sleep(250 * time.Millisecond)
+	t3Path := filepath.Join(txDir, "fp_pref_t3_mp3_192.mp3")
+	if _, err := os.Stat(t3Path); err == nil {
+		t.Fatalf("expected T3 prefetch to be canceled when client requested another song")
+	}
+
+	// 4. Seek-back cancellation: seek into tail of T2, then immediately seek back to 10% -> T3 must NOT be prefetched!
+	_ = doRange(t2, fmt.Sprintf("bytes=%d-", tailOff2))
+	_ = doRange(t2, fmt.Sprintf("bytes=%d-", st2.Size()/10))
+	time.Sleep(250 * time.Millisecond)
+	if _, err := os.Stat(t3Path); err == nil {
+		t.Fatalf("expected T3 prefetch to be canceled when client seeked back from tail")
+	}
+	_ = t3
+}

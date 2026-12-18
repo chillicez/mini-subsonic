@@ -620,3 +620,27 @@ func (s *Store) LookupAlbumCoverIDs(ids []int64) (map[int64]string, error) {
 	}
 	return out, rows.Err()
 }
+
+// GetNextCueSong returns the next track (lowest cue_index > current) from the same multi-track source file.
+func (s *Store) GetNextCueSong(sourcePath string, cueIndex int) (*SongRecord, error) {
+	rows, err := s.DB.Query(`
+		SELECT id, album_id, artist_id, source_path, cue_index,
+		       track_no, disc_no, title, artist, album, album_artist,
+		       year, genre, duration_sec, start_sec, end_sec,
+		       is_cue_track, suffix, bit_rate, sample_rate, channels,
+		       size_bytes, content_type, file_mtime, created_at, content_fp, mbid
+		FROM songs
+		WHERE source_path = ? AND is_cue_track = 1 AND cue_index > ?
+		ORDER BY cue_index ASC
+		LIMIT 1
+	`, sourcePath, cueIndex)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	songs, err := scanSongs(rows)
+	if err != nil || len(songs) == 0 {
+		return nil, err
+	}
+	return &songs[0], nil
+}

@@ -166,6 +166,9 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		s.writeResponse(w, r, errResponse(70, "Song not found"))
 		return
 	}
+	if r.Method == http.MethodGet {
+		s.cuePrefetcher.NoteStreamActivity(user, client, song.ID)
+	}
 
 	reqFormat := strings.ToLower(strings.TrimSpace(r.FormValue("format")))
 	maxBitRate := parseIntDefault(r.FormValue("maxBitRate"), 0)
@@ -370,6 +373,7 @@ func (s *Server) streamWithFFmpeg(w http.ResponseWriter, r *http.Request, song *
 				"range", r.Header.Get("Range"),
 			)
 			if s.serveCachedTranscodeFile(w, r, cachePath, contentType, etag) {
+				s.maybeScheduleNextCuePrefetch(r, user, client, song, cachePath, reqFormat, maxBitRate)
 				return
 			}
 		} else {
