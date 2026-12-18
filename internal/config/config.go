@@ -36,6 +36,7 @@ type Config struct {
 	OnlineLyricsEnabled  bool
 	OnlineLyricsProvider string
 	LRCLIBBaseURL        string
+	LyricaBaseURL        string
 	LogDir               string
 	LogLevel             string
 	TranscodeMode        string
@@ -66,6 +67,7 @@ func Default() Config {
 		OnlineLyricsEnabled:  false,
 		OnlineLyricsProvider: "lrclib",
 		LRCLIBBaseURL:        "https://lrclib.net",
+		LyricaBaseURL:        "",
 		LogDir:               filepath.Join(base, "logs"),
 		LogLevel:             "info",
 		TranscodeMode:        TranscodeLossless,
@@ -168,6 +170,8 @@ func Load(path string) (Config, error) {
 					if val != "" {
 						cfg.LRCLIBBaseURL = strings.TrimRight(val, "/")
 					}
+				case "lyrics.lyrica_base_url":
+					cfg.LyricaBaseURL = strings.TrimRight(val, "/")
 				case "storage.log_dir":
 					if val != "" {
 						cfg.LogDir = val
@@ -259,6 +263,9 @@ func applyEnv(cfg *Config) {
 	}
 	if v := strings.TrimSpace(os.Getenv("MINI_SUBSONIC_LRCLIB_BASE_URL")); v != "" {
 		cfg.LRCLIBBaseURL = strings.TrimRight(v, "/")
+	}
+	if v, ok := os.LookupEnv("MINI_SUBSONIC_LYRICA_BASE_URL"); ok {
+		cfg.LyricaBaseURL = strings.TrimRight(strings.TrimSpace(v), "/")
 	}
 	if v := strings.TrimSpace(os.Getenv("MINI_SUBSONIC_LOG_DIR")); v != "" {
 		cfg.LogDir = v

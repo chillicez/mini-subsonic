@@ -40,8 +40,9 @@ services:
       MINI_SUBSONIC_LYRICS_CACHE_DIR: /cache/lyrics
       # 是否开启在线歌词检索（默认 false；仅在本地内嵌/外置 .lrc 均缺失时触发）
       MINI_SUBSONIC_ONLINE_LYRICS_ENABLED: "false"
-      # 在线歌词源（目前支持 lrclib）
+      # 在线歌词源：lrclib（默认）| lyrica（选择 lyrica 时必须配置 MINI_SUBSONIC_LYRICA_BASE_URL，否则在线歌词不生效）
       MINI_SUBSONIC_ONLINE_LYRICS_PROVIDER: lrclib
+      MINI_SUBSONIC_LYRICA_BASE_URL: ""
       MINI_SUBSONIC_LOG_DIR: /logs
       MINI_SUBSONIC_LOG_LEVEL: info
       # 认证配置（LAN/VPN 自用模式留空密码即可；设置密码后启用标准 Subsonic token/password 校验）

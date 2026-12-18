@@ -64,7 +64,7 @@ func NewServer(cfg config.Config, store *db.Store, scanMgr *scanner.Manager) (*S
 		whitelist:      config.ParseIPWhitelist(cfg.TranscodeWhitelist),
 		streamSessions: newStreamSessionTracker(),
 		cuePrefetcher:  newCuePrefetcher(cuePrefetchDebounceDelay),
-		lyricsProvider: newLyricsProvider(cfg.OnlineLyricsProvider, cfg.LRCLIBBaseURL),
+		lyricsProvider: newLyricsProvider(cfg.OnlineLyricsProvider, cfg.LRCLIBBaseURL, cfg.LyricaBaseURL),
 		mux:            http.NewServeMux(),
 		coverFlights:   make(map[string]*coverCall),
 	}

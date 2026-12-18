@@ -23,9 +23,11 @@ import (
 )
 
 const (
-	onlineLyricsUserAgent      = "mini-subsonic/0.8.1 (https://github.com/chillicez/mini-subsonic)"
+	onlineLyricsUserAgent      = "mini-subsonic/0.9.2 (https://github.com/chillicez/mini-subsonic)"
 	onlineLyricsTotalTimeout   = 8 * time.Second
 	onlineLyricsRequestTimeout = 5 * time.Second
+	lyricaTotalTimeout         = 20 * time.Second
+	lyricaRequestTimeout       = 12 * time.Second
 	onlineLyricsMissTTL        = 7 * 24 * time.Hour
 	lrclibSyncedDurTolerance   = 5.0  // seconds: strict for synced LRC timestamps
 	lrclibPlainDurTolerance    = 60.0 // seconds: relaxed for unsynced plain lyrics
@@ -65,10 +67,11 @@ var (
 // definitiveMiss==true indicates the provider confirmed no lyrics exist (eligible for negative caching).
 type LyricsProvider interface {
 	Name() string
+	TotalTimeout() time.Duration
 	Fetch(ctx context.Context, song *db.SongRecord) (lyrics string, definitiveMiss bool, err error)
 }
 
-func newLyricsProvider(name, lrclibBaseURL string) LyricsProvider {
+func newLyricsProvider(name, lrclibBaseURL, lyricaBaseURL string) LyricsProvider {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "", "lrclib":
 		base := strings.TrimRight(strings.TrimSpace(lrclibBaseURL), "/")
@@ -78,6 +81,18 @@ func newLyricsProvider(name, lrclibBaseURL string) LyricsProvider {
 		return &lrclibProvider{
 			baseURL: base,
 			client:  &http.Client{Timeout: onlineLyricsRequestTimeout},
+		}
+	case "lyrica":
+		base := strings.TrimRight(strings.TrimSpace(lyricaBaseURL), "/")
+		u, err := url.Parse(base)
+		if base == "" || err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			slog.Warn("lyrica provider selected without valid lyrica_base_url; online lyrics lookup disabled",
+				"lyrica_base_url", lyricaBaseURL)
+			return nil
+		}
+		return &lyricaProvider{
+			baseURL: base,
+			client:  &http.Client{Timeout: lyricaRequestTimeout},
 		}
 	default:
 		slog.Warn("unknown online lyrics provider configured, disabling online lookup", "provider", name)
@@ -100,7 +115,8 @@ type lrclibTrack struct {
 	SyncedLyrics string  `json:"syncedLyrics"`
 }
 
-func (p *lrclibProvider) Name() string { return "lrclib" }
+func (p *lrclibProvider) Name() string                { return "lrclib" }
+func (p *lrclibProvider) TotalTimeout() time.Duration { return onlineLyricsTotalTimeout }
 
 func (p *lrclibProvider) Fetch(ctx context.Context, song *db.SongRecord) (string, bool, error) {
 	if song == nil {
@@ -459,7 +475,11 @@ func (s *Server) fetchOnlineLyrics(ctx context.Context, song *db.SongRecord) str
 			return ""
 		}
 
-		fetchCtx, cancel := context.WithTimeout(ctx, onlineLyricsTotalTimeout)
+		timeout := s.lyricsProvider.TotalTimeout()
+		if timeout <= 0 {
+			timeout = onlineLyricsTotalTimeout
+		}
+		fetchCtx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 
 		lyrics, defMiss, err := s.lyricsProvider.Fetch(fetchCtx, song)
@@ -537,4 +557,135 @@ func (g *lyricsFlightGroup) Do(key string, fn func() string) string {
 	delete(g.calls, key)
 	g.mu.Unlock()
 	return c.val
+}
+
+// --- Lyrica Aggregator Provider ---
+
+type lyricaProvider struct {
+	baseURL string
+	client  *http.Client
+}
+
+type lyricaTimedLine struct {
+	Text      string `json:"text"`
+	StartTime int64  `json:"start_time"`
+	EndTime   int64  `json:"end_time"`
+}
+
+type lyricaResponse struct {
+	Status string `json:"status"`
+	Data   *struct {
+		Source        string            `json:"source"`
+		Artist        string            `json:"artist"`
+		Title         string            `json:"title"`
+		Duration      float64           `json:"duration"`
+		Instrumental  bool              `json:"instrumental"`
+		HasTimestamps bool              `json:"hasTimestamps"`
+		Lyrics        string            `json:"lyrics"`
+		TimedLyrics   []lyricaTimedLine `json:"timed_lyrics"`
+	} `json:"data"`
+}
+
+func (p *lyricaProvider) Name() string                { return "lyrica" }
+func (p *lyricaProvider) TotalTimeout() time.Duration { return lyricaTotalTimeout }
+
+func (p *lyricaProvider) Fetch(ctx context.Context, song *db.SongRecord) (string, bool, error) {
+	if song == nil {
+		return "", true, nil
+	}
+	rawTitle := strings.TrimSpace(song.Title)
+	rawArtist := strings.TrimSpace(song.Artist)
+	if rawTitle == "" || rawArtist == "" {
+		return "", true, nil
+	}
+	if isInstrumentalTitle(rawTitle) {
+		return "", true, nil
+	}
+
+	// Stage 1: Full title + artist.
+	lyr, err := p.query(ctx, rawArtist, rawTitle)
+	if err == nil && lyr != "" {
+		return lyr, false, nil
+	}
+	if err != nil && !errors.Is(err, errLyricsNotFound) {
+		return "", false, err
+	}
+
+	// Stage 2: Version/feat.-stripped fallback if either title or artist changed.
+	cleanTitle := stripTitleFallback(rawTitle)
+	cleanArtist := stripFeatSuffix(rawArtist)
+	if (cleanTitle == rawTitle && cleanArtist == rawArtist) || len([]rune(cleanTitle)) < 2 || len([]rune(cleanArtist)) < 1 {
+		return "", true, nil
+	}
+
+	lyr2, err2 := p.query(ctx, cleanArtist, cleanTitle)
+	if err2 == nil && lyr2 != "" {
+		return lyr2, false, nil
+	}
+	if err2 != nil && !errors.Is(err2, errLyricsNotFound) {
+		return "", false, err2
+	}
+	return "", true, nil
+}
+
+func (p *lyricaProvider) query(ctx context.Context, artist, title string) (string, error) {
+	q := url.Values{}
+	q.Set("artist", artist)
+	q.Set("song", title)
+	q.Set("timestamps", "true")
+	q.Set("fast", "true")
+	endpoint := p.baseURL + "/lyrics/?" + q.Encode()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", onlineLyricsUserAgent)
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := p.client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusNotFound {
+		return "", errLyricsNotFound
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("lyrica /lyrics/ status %d", resp.StatusCode)
+	}
+
+	var lr lyricaResponse
+	if err := json.NewDecoder(resp.Body).Decode(&lr); err != nil {
+		return "", err
+	}
+	if lr.Status != "success" || lr.Data == nil || lr.Data.Instrumental {
+		return "", errLyricsNotFound
+	}
+
+	// Prefer timed_lyrics array when present so sources like netease (whose data.lyrics omits [mm:ss.xx])
+	// still produce standard synced LRC.
+	if len(lr.Data.TimedLyrics) > 0 {
+		var sb strings.Builder
+		for _, line := range lr.Data.TimedLyrics {
+			ms := line.StartTime
+			if ms < 0 {
+				ms = 0
+			}
+			mm := ms / 60000
+			ss := (ms % 60000) / 1000
+			cs := (ms % 1000) / 10
+			fmt.Fprintf(&sb, "[%02d:%02d.%02d]%s\n", mm, ss, cs, strings.TrimSpace(line.Text))
+		}
+		if out := strings.TrimSpace(sb.String()); out != "" {
+			return out, nil
+		}
+	}
+
+	plain := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(lr.Data.Lyrics, "\r\n", "\n"), "\r", "\n"))
+	if plain == "" {
+		return "", errLyricsNotFound
+	}
+	return plain, nil
 }

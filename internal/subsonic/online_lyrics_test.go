@@ -270,3 +270,121 @@ func TestDownloadFetchesOnlineLyricsAndCaches(t *testing.T) {
 		t.Fatalf("expected embedded online lyrics in downloaded MP3, got %s", string(probeOut))
 	}
 }
+
+func TestLyricaProviderTimedPlainMissAndMissingBaseURL(t *testing.T) {
+	// 1. Missing or invalid LyricaBaseURL MUST disable online lyrics lookup completely.
+	if p := newLyricsProvider("lyrica", "", ""); p != nil {
+		t.Fatalf("expected nil provider when lyrica_base_url is empty")
+	}
+	if p := newLyricsProvider("lyrica", "", "not-a-url"); p != nil {
+		t.Fatalf("expected nil provider when lyrica_base_url is invalid")
+	}
+
+	mockLyrica := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/lyrics/" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		song := r.URL.Query().Get("song")
+		artist := r.URL.Query().Get("artist")
+		switch {
+		case song == "Lilac" && artist == "MGA":
+			// Simulate netease source: data.lyrics has no timestamps, but timed_lyrics has them!
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status": "success",
+				"data": map[string]any{
+					"source":        "netease",
+					"hasTimestamps": true,
+					"lyrics":        "Line one\nLine two",
+					"timed_lyrics": []map[string]any{
+						{"text": "Line one", "start_time": 1250, "end_time": 3000},
+						{"text": "Line two", "start_time": 65430, "end_time": 70000},
+					},
+				},
+			})
+		case song == "BaseSong" && artist == "SoloArtist":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status": "success",
+				"data": map[string]any{
+					"source":        "lrclib",
+					"hasTimestamps": false,
+					"lyrics":        "Plain fallback lyrics",
+				},
+			})
+		default:
+			// Simulate Lyrica HTTP 200 empty miss
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status": "success",
+				"data": map[string]any{
+					"lyrics": "",
+				},
+			})
+		}
+	}))
+	defer mockLyrica.Close()
+
+	tmp := t.TempDir()
+	store, err := db.Open(filepath.Join(tmp, "library.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	lyricsDir := filepath.Join(tmp, "lyrics")
+	cfg := config.Default()
+	cfg.MediaRoot = tmp
+	cfg.CoverCacheDir = filepath.Join(tmp, "covers")
+	cfg.LyricsCacheDir = lyricsDir
+	cfg.OnlineLyricsEnabled = true
+	cfg.OnlineLyricsProvider = "lyrica"
+	cfg.LyricaBaseURL = mockLyrica.URL
+
+	srv, err := NewServer(cfg, store, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tx, _ := store.DB.Begin()
+	artID, _ := db.UpsertArtist(tx, "MGA")
+	albID, _ := db.UpsertAlbum(tx, db.AlbumRecord{ArtistID: artID, Name: "Alb", ArtistName: "MGA", DirPath: tmp, SongCount: 3})
+	idTimed, _ := db.UpsertSong(tx, db.SongRecord{AlbumID: albID, ArtistID: artID, SourcePath: filepath.Join(tmp, "1.flac"), Title: "Lilac", Artist: "MGA", Album: "Alb", DurationSec: 200, Suffix: "flac", ContentType: "audio/flac", ContentFP: "fp_lyr_1"})
+	idStrip, _ := db.UpsertSong(tx, db.SongRecord{AlbumID: albID, ArtistID: artID, SourcePath: filepath.Join(tmp, "2.flac"), Title: "BaseSong (Live Edit)", Artist: "SoloArtist feat. Guest", Album: "Alb", DurationSec: 200, Suffix: "flac", ContentType: "audio/flac", ContentFP: "fp_lyr_2"})
+	idMiss, _ := db.UpsertSong(tx, db.SongRecord{AlbumID: albID, ArtistID: artID, SourcePath: filepath.Join(tmp, "3.flac"), Title: "Unknown999", Artist: "Nobody999", Album: "Alb", DurationSec: 200, Suffix: "flac", ContentType: "audio/flac", ContentFP: "fp_lyr_3"})
+	_ = tx.Commit()
+
+	h := srv.Handler()
+	getLyr := func(id int64) map[string]any {
+		req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/rest/getLyricsBySongId.view?u=blazar&v=1.16.1&c=test&f=json&id=%d", id), nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		var out map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return out["subsonic-response"].(map[string]any)["lyricsList"].(map[string]any)
+	}
+
+	// 1. Timed lyrics converted from timed_lyrics ms -> standard [mm:ss.xx] LRC and cached
+	ll1 := getLyr(idTimed)
+	sl1 := ll1["structuredLyrics"].([]any)[0].(map[string]any)
+	if sl1["synced"] != true {
+		t.Fatalf("expected synced=true from timed_lyrics, got %+v", sl1)
+	}
+	cachedBytes, err := os.ReadFile(filepath.Join(lyricsDir, "fp_lyr_1.lrc"))
+	if err != nil || !strings.Contains(string(cachedBytes), "[00:01.25]Line one") || !strings.Contains(string(cachedBytes), "[01:05.43]Line two") {
+		t.Fatalf("unexpected cached LRC from timed_lyrics: %q err=%v", string(cachedBytes), err)
+	}
+
+	// 2. Version/feat.-stripped fallback hits Stage 2 plain lyrics
+	ll2 := getLyr(idStrip)
+	if len(ll2["structuredLyrics"].([]any)) != 1 {
+		t.Fatalf("expected stripped fallback lyrics, got %+v", ll2)
+	}
+
+	// 3. HTTP 200 empty miss -> writes .miss negative cache
+	ll3 := getLyr(idMiss)
+	if ll3["structuredLyrics"] != nil {
+		t.Fatalf("expected empty lyrics on miss, got %+v", ll3)
+	}
+	if _, err := os.Stat(filepath.Join(lyricsDir, "fp_lyr_3.miss")); err != nil {
+		t.Fatalf("expected .miss file on HTTP 200 empty miss: %v", err)
+	}
+}

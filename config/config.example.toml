@@ -38,10 +38,13 @@ log_level = "info"
 [lyrics]
 # Enable online lyrics lookup when local embedded tags, external .lrc, and cache all miss (default false)
 online_enabled = false
-# Online lyrics provider (currently supports "lrclib")
+# Online lyrics provider: "lrclib" (default) or "lyrica"
+# Note: when provider = "lyrica", lyrica_base_url MUST be configured or online lyrics lookup is disabled.
 provider = "lrclib"
 # Optional custom LRCLIB base URL (for mirror or reverse proxy)
 lrclib_base_url = "https://lrclib.net"
+# Required when provider = "lyrica" (e.g. "http://127.0.0.1:7860")
+lyrica_base_url = ""
 
 [transcode]
 # mode: "lossless" (only lossless formats), "all" (all tracks), "none" (direct stream)
