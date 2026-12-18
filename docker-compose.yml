@@ -5,6 +5,8 @@ services:
       dockerfile: Dockerfile
     image: mini-subsonic:latest
     container_name: mini-subsonic
+    # 以非 root 用户运行（部署前请确保宿主机 ./data、./cache、./logs 目录对 1000:100 有读写权限，如 chown -R 1000:100 ./data ./cache ./logs）
+    user: "1000:100"
     restart: unless-stopped
     ports:
       - "34533:34533"
