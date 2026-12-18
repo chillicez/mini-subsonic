@@ -10,8 +10,9 @@
   - 新增 `MINI_SUBSONIC_ONLINE_LYRICS_PROVIDER=lyrica` 与必填项 `MINI_SUBSONIC_LYRICA_BASE_URL`（TOML: `lyrics.lyrica_base_url`）；选择 `lyrica` 但未配置有效 `lyrica_base_url` 时自动禁用在线歌词查询并记录告警。
   - 对接 Lyrica `/lyrics/?artist=...&song=...&timestamps=true&fast=true`，默认单次请求超时 12 秒、总超时 20 秒，支持全名精确匹配失败后自动剥离版本后缀与 `feat.` 回退。
   - 自动将 `timed_lyrics` 毫秒级数组转换为标准 `[mm:ss.xx]` 同步 LRC 写入 `/cache/lyrics`（兼容网易云/LRCLIB 等多源返回）。
-- **在线歌词纯文本缓存定期升级为同步歌词**：
+- **在线歌词缓存定期升级与质量比对**：
   - 若 `/cache/lyrics` 中缓存的是**非同步纯文本歌词**且缓存时间超过 **7 天**，开启在线歌词时不会删除原缓存，而是自动重新检索；仅当新结果是同步 LRC 且与原纯文本歌词的字符级二元相似度（Dice 系数）≥ 70% 时才替换升级，否则保留原歌词并刷新缓存时间进入下一个 7 天周期。
+  - 缓存的**同步 LRC 歌词**设置 **90 天**复检周期：到期且开启在线歌词时自动重新检索，仅当新结果为同曲同步 LRC（相似度 ≥ 70%）且综合质量分（时长合法性、曲目覆盖度、时间戳行数与毫秒精度）显著高于旧缓存时才替换升级，否则保留原缓存并刷新 90 天周期。
 - **修复有损 CUE 分轨（如 DJ Mix MP3）被误转码为超大 FLAC 的问题**：
   - 当客户端在请求有损 CUE 分轨时传入 `format=raw`（或白名单/同格式不降码率播放）时，改为按源文件格式使用 `ffmpeg -c:a copy` 无损流复制切片，不再错误膨胀转码为无损 FLAC（避免体积膨胀 10 倍与多余 CPU 开销）。
 - **CUE 整轨曲尾智能预缓存下一轨（Gapless 兜底）**：
@@ -25,8 +26,9 @@
   - Added `MINI_SUBSONIC_ONLINE_LYRICS_PROVIDER=lyrica` with required `MINI_SUBSONIC_LYRICA_BASE_URL` (TOML: `lyrics.lyrica_base_url`); when `lyrica` is selected without a valid base URL, online lyrics lookup is disabled with a warning log.
   - Queries Lyrica's `/lyrics/?artist=...&song=...&timestamps=true&fast=true` with 12s per-request / 20s total timeout and 2-stage version/`feat.` stripped fallback.
   - Converts `timed_lyrics` millisecond entries into standard `[mm:ss.xx]` synced LRC for `/cache/lyrics` caching.
-- **Automatic Plain-to-Synced Lyrics Cache Upgrade**:
+- **Automatic Lyrics Cache Refresh & Quality Comparison**:
   - Cached **unsynced plain-text** `.lrc` files older than **7 days** are kept intact and trigger an online re-check when enabled; the cache is upgraded only when the new result is synced LRC with ≥ 70% character bigram Dice similarity against the cached plain lyrics (otherwise the existing plain lyrics are kept and mtime is refreshed for another 7 days).
+  - Cached **synced LRC** files older than **90 days** also trigger an online re-check when enabled; the cache is replaced only when the new result is a matching synced LRC (similarity ≥ 70%) with a meaningfully higher structural quality score (duration validity, song coverage, timed line density, and sub-second precision), otherwise the existing synced LRC is kept for another 90 days.
 - **Fix Lossy CUE Tracks Expanding to Oversized FLAC**:
   - When clients request lossy CUE-split tracks (e.g. MP3 DJ mixes) with `format=raw` (or whitelisted/same-format playback without downscaling), `stream` now slices via `ffmpeg -c:a copy` instead of re-encoding into FLAC, avoiding 10x cache bloat and unnecessary CPU usage.
 - **Debounced Next-Track Prefetch for CUE Tail Seeks (Gapless Guard)**:

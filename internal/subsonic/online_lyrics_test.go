@@ -630,13 +630,128 @@ func TestPlainLyricsCache15DayUpgradeWithSimilarityCheck(t *testing.T) {
 		t.Fatalf("expected synced LRC written to disk, got %q", string(gotDisk))
 	}
 
-	// 4. Now cached file is synced LRC -> even 60 days later, never re-queries (hits stays 2)
+	// 4. Now cached file is synced LRC -> 60 days (< 90 days) does NOT trigger refresh (hits stays 2)
 	old60 := time.Now().Add(-60 * 24 * time.Hour)
 	_ = os.Chtimes(lrcPath, old60, old60)
 	if !getSyncedFlag() {
 		t.Fatalf("expected synced lyrics to remain synced")
 	}
 	if hits.Load() != 2 {
-		t.Fatalf("expected synced cache never to trigger refresh, got hits=%d", hits.Load())
+		t.Fatalf("expected synced cache within 90 days not to trigger refresh, got hits=%d", hits.Load())
+	}
+}
+
+func TestSyncedLyricsCache90DayRefreshComparison(t *testing.T) {
+	var hits atomic.Int32
+	var mode atomic.Int32 // 0=plain downgrade, 1=coarse worse synced, 2=higher quality synced
+
+	// Existing cached synced LRC: coarse integer timestamps, stops early at 00:40 of a 210s song.
+	oldCoarseSynced := "[00:05.00]夜空に咲いた星を見上げて\n[00:15.00]君の名前を呼んでいる\n[00:25.00]変わらない想いを胸に抱いて\n[00:40.00]明日へ歩いていく"
+	plainOnly := "夜空に咲いた星を見上げて\n君の名前を呼んでいる"
+	// Worse synced: overshoots song duration (04:30 > 210s + 10s).
+	overshootSynced := "[00:05.00]夜空に咲いた星を見上げて\n[00:15.00]君の名前を呼んでいる\n[00:25.00]変わらない想いを胸に抱いて\n[04:30.00]明日へ歩いていく"
+	// Better synced: same song text, sub-second precision, full song coverage up to 03:15.
+	betterSynced := "[00:05.23]夜空に咲いた星を見上げて\n[01:05.45]君の名前を呼んでいる\n[02:10.67]変わらない想いを胸に抱いて\n[03:15.89]明日へ歩いていく"
+
+	mockLyrica := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		lyr := plainOnly
+		switch mode.Load() {
+		case 1:
+			lyr = overshootSynced
+		case 2:
+			lyr = betterSynced
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status": "success",
+			"data": map[string]any{
+				"lyrics": lyr,
+			},
+		})
+	}))
+	defer mockLyrica.Close()
+
+	tmp := t.TempDir()
+	store, err := db.Open(filepath.Join(tmp, "library.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	lyricsDir := filepath.Join(tmp, "lyrics")
+	if err := os.MkdirAll(lyricsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.MediaRoot = tmp
+	cfg.CoverCacheDir = filepath.Join(tmp, "covers")
+	cfg.LyricsCacheDir = lyricsDir
+	cfg.OnlineLyricsEnabled = true
+	cfg.OnlineLyricsProvider = "lyrica"
+	cfg.LyricaBaseURL = mockLyrica.URL
+
+	srv, err := NewServer(cfg, store, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tx, _ := store.DB.Begin()
+	artID, _ := db.UpsertArtist(tx, "ArtistC")
+	albID, _ := db.UpsertAlbum(tx, db.AlbumRecord{ArtistID: artID, Name: "AlbC", ArtistName: "ArtistC", DirPath: tmp, SongCount: 1})
+	sid, _ := db.UpsertSong(tx, db.SongRecord{
+		AlbumID: albID, ArtistID: artID, SourcePath: filepath.Join(tmp, "c.flac"),
+		Title: "Starry Sky", Artist: "ArtistC", Album: "AlbC",
+		DurationSec: 210, Suffix: "flac", ContentType: "audio/flac", ContentFP: "fp_synced_90d",
+	})
+	_ = tx.Commit()
+
+	lrcPath := filepath.Join(lyricsDir, "fp_synced_90d.lrc")
+	if err := os.WriteFile(lrcPath, []byte(oldCoarseSynced), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	h := srv.Handler()
+	reqLyr := func() {
+		req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/rest/getLyricsBySongId.view?u=admin&v=1.16.1&c=test&f=json&id=%d", sid), nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+	}
+
+	old95 := time.Now().Add(-95 * 24 * time.Hour)
+
+	// 1. 95 days old, provider returns plain only -> must NOT downgrade, keeps old synced, bumps mtime (hits=1)
+	_ = os.Chtimes(lrcPath, old95, old95)
+	mode.Store(0)
+	reqLyr()
+	if hits.Load() != 1 {
+		t.Fatalf("expected 1 hit, got %d", hits.Load())
+	}
+	disk1, _ := os.ReadFile(lrcPath)
+	if string(disk1) != oldCoarseSynced {
+		t.Fatalf("expected plain downgrade rejected, disk=%q", string(disk1))
+	}
+
+	// 2. 95 days old, provider returns duration-overshooting synced LRC -> rejected, keeps old synced (hits=2)
+	_ = os.Chtimes(lrcPath, old95, old95)
+	mode.Store(1)
+	reqLyr()
+	if hits.Load() != 2 {
+		t.Fatalf("expected 2 hits, got %d", hits.Load())
+	}
+	disk2, _ := os.ReadFile(lrcPath)
+	if string(disk2) != oldCoarseSynced {
+		t.Fatalf("expected overshooting synced LRC rejected, disk=%q", string(disk2))
+	}
+
+	// 3. 95 days old, provider returns higher-quality synced LRC (sub-second precision + full coverage) -> upgraded! (hits=3)
+	_ = os.Chtimes(lrcPath, old95, old95)
+	mode.Store(2)
+	reqLyr()
+	if hits.Load() != 3 {
+		t.Fatalf("expected 3 hits, got %d", hits.Load())
+	}
+	disk3, _ := os.ReadFile(lrcPath)
+	if !strings.Contains(string(disk3), "[03:15.89]") {
+		t.Fatalf("expected upgraded synced LRC on disk, got %q", string(disk3))
 	}
 }
