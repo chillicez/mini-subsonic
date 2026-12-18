@@ -511,3 +511,132 @@ func TestLyricsMissCacheMonthlyExpiryAndPermanentInstrumental(t *testing.T) {
 		t.Fatalf("expected instrumental .miss to be permanent without provider call, got hits=%d", hits.Load())
 	}
 }
+
+func TestPlainLyricsCache15DayUpgradeWithSimilarityCheck(t *testing.T) {
+	var hits atomic.Int32
+	var mode atomic.Int32 // 0=mismatch synced, 1=matching synced
+
+	plainCached := "夜空に咲いた星を見上げて\n君の名前を呼んでいる\n変わらない想いを胸に抱いて\n明日へ歩いていく"
+	mismatchSynced := "[00:01.00]Completely unrelated English pop song lyrics\n[00:05.00]Nothing in common with the cached Japanese track"
+	matchingSynced := "[00:01.20]夜空に咲いた星を見上げて\n[00:05.40]君の名前を呼んでいる！\n[00:10.10]変わらない想いを胸に抱いて\n[00:15.00]明日へ歩いていく"
+
+	mockLyrica := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		lyr := mismatchSynced
+		if mode.Load() == 1 {
+			lyr = matchingSynced
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status": "success",
+			"data": map[string]any{
+				"lyrics": lyr,
+			},
+		})
+	}))
+	defer mockLyrica.Close()
+
+	tmp := t.TempDir()
+	store, err := db.Open(filepath.Join(tmp, "library.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	lyricsDir := filepath.Join(tmp, "lyrics")
+	if err := os.MkdirAll(lyricsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.MediaRoot = tmp
+	cfg.CoverCacheDir = filepath.Join(tmp, "covers")
+	cfg.LyricsCacheDir = lyricsDir
+	cfg.OnlineLyricsEnabled = true
+	cfg.OnlineLyricsProvider = "lyrica"
+	cfg.LyricaBaseURL = mockLyrica.URL
+
+	srv, err := NewServer(cfg, store, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tx, _ := store.DB.Begin()
+	artID, _ := db.UpsertArtist(tx, "ArtistB")
+	albID, _ := db.UpsertAlbum(tx, db.AlbumRecord{ArtistID: artID, Name: "AlbB", ArtistName: "ArtistB", DirPath: tmp, SongCount: 1})
+	sid, _ := db.UpsertSong(tx, db.SongRecord{
+		AlbumID: albID, ArtistID: artID, SourcePath: filepath.Join(tmp, "s.flac"),
+		Title: "Starry Night", Artist: "ArtistB", Album: "AlbB",
+		DurationSec: 210, Suffix: "flac", ContentType: "audio/flac", ContentFP: "fp_plain_upgrade",
+	})
+	_ = tx.Commit()
+
+	lrcPath := filepath.Join(lyricsDir, "fp_plain_upgrade.lrc")
+	if err := os.WriteFile(lrcPath, []byte(plainCached), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	h := srv.Handler()
+	getSyncedFlag := func() bool {
+		req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/rest/getLyricsBySongId.view?u=admin&v=1.16.1&c=test&f=json&id=%d", sid), nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		var out map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		ll := out["subsonic-response"].(map[string]any)["lyricsList"].(map[string]any)
+		sl := ll["structuredLyrics"].([]any)[0].(map[string]any)
+		return sl["synced"] == true
+	}
+
+	// 1. Plain cache 10 days old (< 15 days) -> no refresh (hits=0)
+	old10 := time.Now().Add(-10 * 24 * time.Hour)
+	_ = os.Chtimes(lrcPath, old10, old10)
+	if getSyncedFlag() {
+		t.Fatalf("expected unsynced cached lyrics")
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("expected 0 provider hits for 10-day plain cache, got %d", hits.Load())
+	}
+
+	// 2. Plain cache 16 days old, provider returns mismatched synced lyrics -> rejected, keeps plain, mtime refreshed (hits=1)
+	old16 := time.Now().Add(-16 * 24 * time.Hour)
+	_ = os.Chtimes(lrcPath, old16, old16)
+	mode.Store(0)
+	if getSyncedFlag() {
+		t.Fatalf("expected mismatched synced lyrics to be rejected and keep plain")
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("expected 1 hit, got %d", hits.Load())
+	}
+	st, _ := os.Stat(lrcPath)
+	if time.Since(st.ModTime()) > time.Minute {
+		t.Fatalf("expected mtime bumped after rejected upgrade, got %v", st.ModTime())
+	}
+	// Immediate follow-up does not re-query because mtime was bumped
+	_ = getSyncedFlag()
+	if hits.Load() != 1 {
+		t.Fatalf("expected no immediate re-query after bumped mtime, got hits=%d", hits.Load())
+	}
+
+	// 3. Plain cache 16 days old again, provider returns matching synced lyrics -> upgraded! (hits=2)
+	_ = os.Chtimes(lrcPath, old16, old16)
+	mode.Store(1)
+	if !getSyncedFlag() {
+		t.Fatalf("expected matching synced lyrics to replace plain cache")
+	}
+	if hits.Load() != 2 {
+		t.Fatalf("expected 2 hits, got %d", hits.Load())
+	}
+	gotDisk, _ := os.ReadFile(lrcPath)
+	if !strings.Contains(string(gotDisk), "[00:01.20]") {
+		t.Fatalf("expected synced LRC written to disk, got %q", string(gotDisk))
+	}
+
+	// 4. Now cached file is synced LRC -> even 60 days later, never re-queries (hits stays 2)
+	old60 := time.Now().Add(-60 * 24 * time.Hour)
+	_ = os.Chtimes(lrcPath, old60, old60)
+	if !getSyncedFlag() {
+		t.Fatalf("expected synced lyrics to remain synced")
+	}
+	if hits.Load() != 2 {
+		t.Fatalf("expected synced cache never to trigger refresh, got hits=%d", hits.Load())
+	}
+}

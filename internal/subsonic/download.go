@@ -57,7 +57,9 @@ func (s *Server) downloadDirectFile(w http.ResponseWriter, r *http.Request, song
 	if r.Method != http.MethodHead {
 		lrc := findExternalLRC(song)
 		if lrc == "" {
-			lrc = s.readCachedLyrics(song)
+			if cached, modTime, ok := s.readCachedLyricsMeta(song); ok && !s.shouldRefreshPlainCache(cached, modTime) {
+				lrc = cached
+			}
 		}
 		if lrc == "" && s.cfg.OnlineLyricsEnabled && s.lyricsProvider != nil {
 			hasEmbedded := false

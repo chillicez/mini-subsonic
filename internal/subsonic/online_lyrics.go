@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"mini-subsonic/internal/db"
 )
@@ -28,7 +29,9 @@ const (
 	onlineLyricsRequestTimeout = 5 * time.Second
 	lyricaTotalTimeout         = 20 * time.Second
 	lyricaRequestTimeout       = 12 * time.Second
-	onlineLyricsMissTTL        = 30 * 24 * time.Hour // 1 month for non-instrumental tracks
+	onlineLyricsMissTTL                   = 30 * 24 * time.Hour // 1 month for non-instrumental tracks
+	onlineLyricsPlainRefreshTTL           = 15 * 24 * time.Hour // 15 days before re-checking cached plain lyrics for synced upgrade
+	onlineLyricsPlainUpgradeMinSimilarity = 0.70                // minimum bigram Dice similarity to replace cached plain lyrics with synced LRC
 	lrclibSyncedDurTolerance   = 5.0  // seconds: strict for synced LRC timestamps
 	lrclibPlainDurTolerance    = 60.0 // seconds: relaxed for unsynced plain lyrics
 )
@@ -400,17 +403,107 @@ func (s *Server) lyricsCachePaths(song *db.SongRecord) (lrcPath, missPath, key s
 	return filepath.Join(dir, key+".lrc"), filepath.Join(dir, key+".miss"), key
 }
 
-// readCachedLyrics reads previously cached online lyrics for song from disk (no network I/O).
-func (s *Server) readCachedLyrics(song *db.SongRecord) string {
+// readCachedLyricsMeta reads previously cached online lyrics and its file ModTime from disk (no network I/O).
+func (s *Server) readCachedLyricsMeta(song *db.SongRecord) (string, time.Time, bool) {
 	lrcPath, _, _ := s.lyricsCachePaths(song)
 	if lrcPath == "" {
-		return ""
+		return "", time.Time{}, false
+	}
+	st, err := os.Stat(lrcPath)
+	if err != nil || st.IsDir() || st.Size() == 0 {
+		return "", time.Time{}, false
 	}
 	data, err := os.ReadFile(lrcPath)
 	if err != nil || len(data) == 0 {
+		return "", time.Time{}, false
+	}
+	text := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(string(data), "\r\n", "\n"), "\r", "\n"))
+	if text == "" {
+		return "", time.Time{}, false
+	}
+	return text, st.ModTime(), true
+}
+
+// readCachedLyrics reads previously cached online lyrics for song from disk (no network I/O).
+func (s *Server) readCachedLyrics(song *db.SongRecord) string {
+	text, _, ok := s.readCachedLyricsMeta(song)
+	if !ok {
 		return ""
 	}
-	return strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(string(data), "\r\n", "\n"), "\r", "\n"))
+	return text
+}
+
+func isSyncedLRC(text string) bool {
+	return lrcTimeRe.MatchString(text)
+}
+
+// shouldRefreshPlainCache reports whether a cached lyrics entry is unsynced plain text
+// older than 15 days and eligible for an online synced-lyrics upgrade check.
+func (s *Server) shouldRefreshPlainCache(text string, modTime time.Time) bool {
+	if !s.cfg.OnlineLyricsEnabled || s.lyricsProvider == nil {
+		return false
+	}
+	if text == "" || isSyncedLRC(text) {
+		return false
+	}
+	return time.Since(modTime) >= onlineLyricsPlainRefreshTTL
+}
+
+func stripLRCToPlain(s string) string {
+	s = strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n")
+	var sb strings.Builder
+	for _, rawLine := range strings.Split(s, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || lrcMetaRe.MatchString(line) {
+			continue
+		}
+		cleaned := strings.TrimSpace(lrcTimeRe.ReplaceAllString(line, ""))
+		if cleaned != "" {
+			sb.WriteString(cleaned)
+			sb.WriteByte('\n')
+		}
+	}
+	return sb.String()
+}
+
+func normalizeLyricsRunes(s string) []rune {
+	norm := db.NormalizeMeta(stripLRCToPlain(s))
+	out := make([]rune, 0, len(norm))
+	for _, r := range norm {
+		if unicode.IsLetter(r) || unicode.IsNumber(r) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// lyricsTextSimilarity computes the character bigram Sørensen–Dice similarity (0.0~1.0)
+// between two lyrics texts after stripping LRC timestamps/metadata, whitespace, and punctuation.
+func lyricsTextSimilarity(a, b string) float64 {
+	ra := normalizeLyricsRunes(a)
+	rb := normalizeLyricsRunes(b)
+	if len(ra) == 0 || len(rb) == 0 {
+		return 0
+	}
+	if len(ra) < 10 || len(rb) < 10 {
+		if string(ra) == string(rb) {
+			return 1.0
+		}
+		return 0.0
+	}
+	bgA := make(map[[2]rune]int, len(ra)-1)
+	for i := 0; i < len(ra)-1; i++ {
+		bgA[[2]rune{ra[i], ra[i+1]}]++
+	}
+	inter := 0
+	for i := 0; i < len(rb)-1; i++ {
+		bg := [2]rune{rb[i], rb[i+1]}
+		if bgA[bg] > 0 {
+			bgA[bg]--
+			inter++
+		}
+	}
+	return float64(2*inter) / float64((len(ra)-1)+(len(rb)-1))
 }
 
 func (s *Server) isLyricsNegCached(missPath string, song *db.SongRecord) bool {
@@ -455,7 +548,7 @@ func writeFileAtomic(path string, data []byte) error {
 }
 
 // fetchOnlineLyrics fetches lyrics via configured provider with singleflight deduplication,
-// fingerprint disk caching, negative (.miss) caching, and bounded timeout.
+// fingerprint disk caching, negative (.miss) caching, 15-day plain-to-synced upgrade checks, and bounded timeout.
 func (s *Server) fetchOnlineLyrics(ctx context.Context, song *db.SongRecord) string {
 	if !s.cfg.OnlineLyricsEnabled || s.lyricsProvider == nil || song == nil {
 		return ""
@@ -464,18 +557,22 @@ func (s *Server) fetchOnlineLyrics(ctx context.Context, song *db.SongRecord) str
 	if key == "" {
 		return ""
 	}
-	if cached := s.readCachedLyrics(song); cached != "" {
+	if cached, modTime, ok := s.readCachedLyricsMeta(song); ok && !s.shouldRefreshPlainCache(cached, modTime) {
 		return cached
 	}
-	if s.isLyricsNegCached(missPath, song) {
+	if _, _, hasCached := s.readCachedLyricsMeta(song); !hasCached && s.isLyricsNegCached(missPath, song) {
 		return ""
 	}
 
 	val := s.lyricsFlight.Do(key, func() string {
-		if cached := s.readCachedLyrics(song); cached != "" {
-			return cached
+		existingPlain := ""
+		if cached, modTime, ok := s.readCachedLyricsMeta(song); ok {
+			if !s.shouldRefreshPlainCache(cached, modTime) {
+				return cached
+			}
+			existingPlain = cached
 		}
-		if s.isLyricsNegCached(missPath, song) {
+		if existingPlain == "" && s.isLyricsNegCached(missPath, song) {
 			return ""
 		}
 
@@ -495,8 +592,59 @@ func (s *Server) fetchOnlineLyrics(ctx context.Context, song *db.SongRecord) str
 				"artist", song.Artist,
 				"err", err,
 			)
-			return ""
+			return existingPlain
 		}
+
+		// Plain-to-synced upgrade path: only replace cached plain lyrics when the new result
+		// is synced LRC AND has high text similarity with the cached plain lyrics.
+		if existingPlain != "" {
+			now := time.Now()
+			if lyrics != "" && isSyncedLRC(lyrics) {
+				sim := lyricsTextSimilarity(existingPlain, lyrics)
+				if sim >= onlineLyricsPlainUpgradeMinSimilarity {
+					if lrcPath != "" {
+						if wErr := writeFileAtomic(lrcPath, []byte(lyrics)); wErr != nil {
+							slog.Warn("lyrics cache upgrade write failed", "path", lrcPath, "err", wErr)
+						}
+					}
+					slog.Info("online lyrics upgraded from plain to synced",
+						"provider", s.lyricsProvider.Name(),
+						"song_id", song.ID,
+						"title", song.Title,
+						"artist", song.Artist,
+						"cache_key", key,
+						"similarity", fmt.Sprintf("%.3f", sim),
+					)
+					return lyrics
+				}
+				// Low similarity: keep existing plain lyrics and bump mtime for another 15 days.
+				if lrcPath != "" {
+					_ = os.Chtimes(lrcPath, now, now)
+				}
+				slog.Info("online synced lyrics skipped due to low similarity with cached plain lyrics",
+					"provider", s.lyricsProvider.Name(),
+					"song_id", song.ID,
+					"title", song.Title,
+					"artist", song.Artist,
+					"cache_key", key,
+					"similarity", fmt.Sprintf("%.3f", sim),
+				)
+				return existingPlain
+			}
+			// Still plain or not found: keep existing plain lyrics and bump mtime for another 15 days.
+			if lrcPath != "" {
+				_ = os.Chtimes(lrcPath, now, now)
+			}
+			slog.Info("online lyrics plain refresh found no synced upgrade; keeping cached plain lyrics",
+				"provider", s.lyricsProvider.Name(),
+				"song_id", song.ID,
+				"title", song.Title,
+				"artist", song.Artist,
+				"cache_key", key,
+			)
+			return existingPlain
+		}
+
 		if lyrics != "" {
 			if lrcPath != "" {
 				if wErr := writeFileAtomic(lrcPath, []byte(lyrics)); wErr != nil {

@@ -94,8 +94,26 @@ func (s *Server) loadLocalAndCachedLyrics(ctx context.Context, song *db.SongReco
 }
 
 func (s *Server) loadSongLyrics(ctx context.Context, song *db.SongRecord) string {
-	if raw := s.loadLocalAndCachedLyrics(ctx, song); raw != "" {
+	if probe, err := scanner.ProbeFile(ctx, song.SourcePath); err == nil && probe != nil {
+		if song.IsCueTrack {
+			if raw := extractCueTrackLyricsTag(probe, song.TrackNo); raw != "" {
+				return raw
+			}
+		} else {
+			if raw := extractLyricsTag(probe); raw != "" {
+				return raw
+			}
+		}
+	}
+	if raw := findExternalLRC(song); raw != "" {
 		return raw
+	}
+	if cached, modTime, ok := s.readCachedLyricsMeta(song); ok {
+		if !s.shouldRefreshPlainCache(cached, modTime) {
+			return cached
+		}
+		// Plain cached lyrics >= 15 days old with online lyrics enabled: attempt synced upgrade (falls back to cached).
+		return s.fetchOnlineLyrics(ctx, song)
 	}
 	if raw := s.fetchOnlineLyrics(ctx, song); raw != "" {
 		return raw
