@@ -55,5 +55,15 @@ format = "opus"
 bitrate = 128
 # whitelist: comma-separated IPs or CIDRs treated as local network (direct play without lossy transcoding)
 whitelist = "127.0.0.1, 192.168.1.0/24"
+# override: when true, /rest/stream enforces the lower bound of server policy and client format/bitrate
+# (does NOT affect /rest/download; same-tier lossy format keeps client choice for compatibility)
+override = false
+# lossy_min_bitrate: minimum source bitrate (kbps) required before allowing lossy-to-lossy re-encoding
+# under mode="all" or explicit client transcode requests (0 disables threshold; .mpc is always transcoded)
+lossy_min_bitrate = 256
+# mpc_format / mpc_bitrate: compatibility transcode target for Musepack (.mpc) on LAN / mode!="all"
+# mpc_format supports "opus" (default), "mp3", or "mpc" (direct stream without transcoding)
+mpc_format = "opus"
+mpc_bitrate = 192
 # cache_max_mb: max size of transcode/CUE slice cache in MB with automatic LRU eviction (0 disables caching)
 cache_max_mb = 1024

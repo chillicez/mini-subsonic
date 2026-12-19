@@ -39,11 +39,15 @@ type Config struct {
 	LyricaBaseURL        string
 	LogDir               string
 	LogLevel             string
-	TranscodeMode        string
-	TranscodeFormat      string
-	TranscodeBitRate     int
-	TranscodeWhitelist   string
-	TranscodeCacheMaxMB  int
+	TranscodeMode            string
+	TranscodeFormat          string
+	TranscodeBitRate         int
+	TranscodeWhitelist       string
+	TranscodeOverride        bool
+	TranscodeLossyMinBitRate int
+	TranscodeMpcFormat       string
+	TranscodeMpcBitRate      int
+	TranscodeCacheMaxMB      int
 }
 
 func Default() Config {
@@ -70,10 +74,14 @@ func Default() Config {
 		LyricaBaseURL:        "",
 		LogDir:               filepath.Join(base, "logs"),
 		LogLevel:             "info",
-		TranscodeMode:        TranscodeLossless,
-		TranscodeFormat:      "opus",
-		TranscodeBitRate:     128,
-		TranscodeCacheMaxMB:  1024,
+		TranscodeMode:            TranscodeLossless,
+		TranscodeFormat:          "opus",
+		TranscodeBitRate:         128,
+		TranscodeOverride:        false,
+		TranscodeLossyMinBitRate: 256,
+		TranscodeMpcFormat:       "opus",
+		TranscodeMpcBitRate:      192,
+		TranscodeCacheMaxMB:      1024,
 	}
 }
 
@@ -194,6 +202,20 @@ func Load(path string) (Config, error) {
 					}
 				case "transcode.whitelist":
 					cfg.TranscodeWhitelist = val
+				case "transcode.override":
+					cfg.TranscodeOverride = parseBool(val)
+				case "transcode.lossy_min_bitrate":
+					if n, err := strconv.Atoi(val); err == nil && n >= 0 {
+						cfg.TranscodeLossyMinBitRate = n
+					}
+				case "transcode.mpc_format":
+					if val != "" {
+						cfg.TranscodeMpcFormat = val
+					}
+				case "transcode.mpc_bitrate":
+					if n, err := strconv.Atoi(val); err == nil && n > 0 {
+						cfg.TranscodeMpcBitRate = n
+					}
 				case "transcode.cache_max_mb":
 					if n, err := strconv.Atoi(val); err == nil && n >= 0 {
 						cfg.TranscodeCacheMaxMB = n
@@ -287,6 +309,22 @@ func applyEnv(cfg *Config) {
 	if v, ok := os.LookupEnv("MINI_SUBSONIC_TRANSCODE_WHITELIST"); ok {
 		cfg.TranscodeWhitelist = strings.TrimSpace(v)
 	}
+	if v, ok := os.LookupEnv("MINI_SUBSONIC_TRANSCODE_OVERRIDE"); ok {
+		cfg.TranscodeOverride = parseBool(v)
+	}
+	if v, ok := os.LookupEnv("MINI_SUBSONIC_TRANSCODE_LOSSY_MIN_BITRATE"); ok {
+		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n >= 0 {
+			cfg.TranscodeLossyMinBitRate = n
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("MINI_SUBSONIC_TRANSCODE_MPC_FORMAT")); v != "" {
+		cfg.TranscodeMpcFormat = v
+	}
+	if v := strings.TrimSpace(os.Getenv("MINI_SUBSONIC_TRANSCODE_MPC_BITRATE")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			cfg.TranscodeMpcBitRate = n
+		}
+	}
 	if v, ok := os.LookupEnv("MINI_SUBSONIC_TRANSCODE_CACHE_MAX_MB"); ok {
 		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n >= 0 {
 			cfg.TranscodeCacheMaxMB = n
@@ -316,6 +354,25 @@ func NormalizeTranscode(cfg *Config) {
 
 	if cfg.TranscodeBitRate <= 0 {
 		cfg.TranscodeBitRate = 128
+	}
+
+	if cfg.TranscodeLossyMinBitRate < 0 {
+		cfg.TranscodeLossyMinBitRate = 256
+	}
+
+	switch strings.ToLower(strings.TrimSpace(cfg.TranscodeMpcFormat)) {
+	case "mp3":
+		cfg.TranscodeMpcFormat = "mp3"
+	case "mpc":
+		cfg.TranscodeMpcFormat = "mpc"
+	case "opus":
+		cfg.TranscodeMpcFormat = "opus"
+	default:
+		cfg.TranscodeMpcFormat = "opus"
+	}
+
+	if cfg.TranscodeMpcBitRate <= 0 {
+		cfg.TranscodeMpcBitRate = 192
 	}
 
 }

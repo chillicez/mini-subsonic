@@ -1,5 +1,43 @@
 # Changelog
 
+## v0.9.3 (2026-12-19)
+
+### 中文
+- **支持 Musepack (`.mpc`) 入库与可配置兼容转码**：
+  - 扫描器支持 `.mpc` 音频入库（`audio/x-musepack`）。
+  - 新增 `MINI_SUBSONIC_TRANSCODE_MPC_FORMAT`（TOML: `transcode.mpc_format`，支持 `opus` / `mp3` / `mpc`，默认 `opus`）与 `MINI_SUBSONIC_TRANSCODE_MPC_BITRATE`（TOML: `transcode.mpc_bitrate`，默认 `192` kbps）。
+  - 当 `mpc_format` 为 `opus` 或 `mp3` 时，白名单及 `mode=lossless/none` 下按 `mpc_format`/`mpc_bitrate` 转码（豁免 `lossy_min_bitrate`），非白名单 `mode=all` 下按全局 `format`/`bitrate` 转码；设为 `mpc` 时按普通有损文件直出（适配 mpv 等高兼容性客户端）。
+- **新增流媒体 `override` 取下界模式（仅 `/rest/stream`）**：
+  - 新增 `MINI_SUBSONIC_TRANSCODE_OVERRIDE`（TOML: `transcode.override`，默认 `false`），不影响 `/rest/download`。
+  - 开启后在非白名单且命中转码策略时，按服务端策略与客户端参数**取下界**执行（客户端请求 `raw`/无损或更高码率会被压回服务端策略；双方均为有损时码率取较小值，格式优先尊重客户端以兼容 iOS 等客户端），并同步支持 smooth sticky 会话。
+- **新增有损二次转码码率阈值**：
+  - 新增 `MINI_SUBSONIC_TRANSCODE_LOSSY_MIN_BITRATE`（TOML: `transcode.lossy_min_bitrate`，默认 `256` kbps，`0` 为关闭）。
+  - 仅在 `transcode.mode=all` 或客户端主动触发有损二次转码时生效；低于阈值的非 `.mpc` 有损单轨直接返回原文件（保留同格式有损 CUE 流复制切片缓存键不变）。
+- **拦截有损源 `format=flac` 请求并修正无损日志码率**：
+  - 当客户端对有损源文件请求 `format=flac` 时，自动拦截并改按 `.mpc` 兼容参数或全局 `MINI_SUBSONIC_TRANSCODE_FORMAT` + `MINI_SUBSONIC_TRANSCODE_BITRATE` 推流（即使 `transcode.mode=none` 亦然，随后仍受 `lossy_min_bitrate` 保护），避免 3～4 倍流量与缓存膨胀。
+  - 无损 `flac` 转码日志中的 `bitrate_kbps` 修正为 `0`（不再误打印客户端 `maxBitRate`）。
+- **文档完善**：
+  - `README.md` 与 `config/config.example.toml` 补充新增环境变量说明与转码参数优先级对照表。
+
+### English
+- **Musepack (`.mpc`) Library Support & Configurable Compat Transcoding**:
+  - Added `.mpc` support in the scanner (`audio/x-musepack`).
+  - Added `MINI_SUBSONIC_TRANSCODE_MPC_FORMAT` (TOML: `transcode.mpc_format`: `opus` / `mp3` / `mpc`, default `opus`) and `MINI_SUBSONIC_TRANSCODE_MPC_BITRATE` (TOML: `transcode.mpc_bitrate`, default `192` kbps).
+  - When `mpc_format` is `opus` or `mp3`, LAN and `mode=lossless/none` use `mpc_format`/`mpc_bitrate` (exempt from `lossy_min_bitrate`), while non-whitelisted `mode=all` uses global `format`/`bitrate`; setting `mpc` streams raw `.mpc` directly for high-compatibility clients such as mpv.
+- **Stream-Only Lower-Bound `override` Mode (`/rest/stream` only)**:
+  - Added `MINI_SUBSONIC_TRANSCODE_OVERRIDE` (TOML: `transcode.override`, default `false`); `/rest/download` is unaffected.
+  - When enabled on non-whitelisted policy-matching requests, enforces the lower bound between server policy and client format/bitrate (clamping `raw`/lossless or higher bitrates down, keeping client's lossy format when both sides want lossy, and participating in smooth sticky sessions).
+- **Lossy-to-Lossy Re-Encode Bitrate Threshold**:
+  - Added `MINI_SUBSONIC_TRANSCODE_LOSSY_MIN_BITRATE` (TOML: `transcode.lossy_min_bitrate`, default `256` kbps; `0` disables).
+  - Applies under `transcode.mode=all` or explicit client lossy transcode requests; non-`.mpc` lossy single tracks below the threshold stream directly while preserving same-format lossy CUE stream-copy cache keys.
+- **Lossy-to-FLAC Request Interception & Accurate FLAC Log Bitrate**:
+  - Intercepts `format=flac` requests on lossy sources and redirects them to `.mpc` compat settings or global `MINI_SUBSONIC_TRANSCODE_FORMAT` + `MINI_SUBSONIC_TRANSCODE_BITRATE` (even when `transcode.mode=none`, still respecting `lossy_min_bitrate`), preventing 3–4x bandwidth and cache bloat.
+  - Logs `bitrate_kbps=0` for `flac` outputs instead of echoing client `maxBitRate`.
+- **Documentation**:
+  - Updated `README.md` and `config/config.example.toml` with the new options and a transcode rule precedence reference.
+
+---
+
 ## v0.9.2 (2026-12-19)
 
 ### 中文

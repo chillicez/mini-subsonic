@@ -379,8 +379,11 @@ func (s *Server) toChild(sg db.SongRecord, coverID string, whitelisted bool) Chi
 	}
 	if whitelisted {
 		// Whitelisted local networks receive direct play; CUE and rare lossless formats (TAK/APE/TTA)
-		// decode losslessly to FLAC (or MP3 for lossy mixes), while WV/WAV stream directly.
-		if sg.IsCueTrack || needsLosslessDecode(sg.Suffix) {
+		// decode losslessly to FLAC (or MP3 for lossy mixes), and MPC transcodes to the configured
+		// compatibility format (default opus; "mpc" streams directly), while WV/WAV stream directly.
+		if s.needsLossyCompatTranscode(sg.Suffix) {
+			c.TranscodedSuffix, c.TranscodedContentType = targetTranscodeType(s.cfg.TranscodeMpcFormat)
+		} else if sg.IsCueTrack || needsLosslessDecode(sg.Suffix) {
 			if isLosslessSong(sg) {
 				c.TranscodedSuffix = "flac"
 				c.TranscodedContentType = "audio/flac"
@@ -390,7 +393,11 @@ func (s *Server) toChild(sg db.SongRecord, coverID string, whitelisted bool) Chi
 			}
 		}
 	} else if s.shouldTranscodeSong(sg) {
-		c.TranscodedSuffix, c.TranscodedContentType = targetTranscodeType(s.cfg.TranscodeFormat)
+		if s.needsLossyCompatTranscode(sg.Suffix) && s.cfg.TranscodeMode != config.TranscodeAll {
+			c.TranscodedSuffix, c.TranscodedContentType = targetTranscodeType(s.cfg.TranscodeMpcFormat)
+		} else {
+			c.TranscodedSuffix, c.TranscodedContentType = targetTranscodeType(s.cfg.TranscodeFormat)
+		}
 	} else if sg.IsCueTrack {
 		// Lossy CUE mix under lossless-only transcode mode: slice as MP3.
 		c.TranscodedSuffix = "mp3"
@@ -422,10 +429,46 @@ func needsLosslessDecode(suffix string) bool {
 	}
 }
 
+// needsLossyCompatTranscode reports lossy formats (such as Musepack .mpc) that most clients
+// cannot natively decode and must always be transcoded regardless of lossy_min_bitrate,
+// unless transcode.mpc_format is explicitly set to "mpc" (direct stream).
+func (s *Server) needsLossyCompatTranscode(suffix string) bool {
+	if strings.EqualFold(strings.TrimSpace(suffix), "mpc") {
+		return !strings.EqualFold(strings.TrimSpace(s.cfg.TranscodeMpcFormat), "mpc")
+	}
+	return false
+}
+
+func isLossyFormat(format string) bool {
+	switch strings.ToLower(strings.TrimSpace(format)) {
+	case "mp3", "opus", "ogg", "aac", "m4a":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Server) shouldSkipLossyReencode(sg db.SongRecord) bool {
+	minBR := s.cfg.TranscodeLossyMinBitRate
+	if minBR <= 0 {
+		return false
+	}
+	if isLosslessSong(sg) || s.needsLossyCompatTranscode(sg.Suffix) {
+		return false
+	}
+	return sg.BitRate > 0 && sg.BitRate < minBR
+}
+
 func (s *Server) shouldTranscodeSong(sg db.SongRecord) bool {
+	if s.needsLossyCompatTranscode(sg.Suffix) {
+		return true
+	}
 	switch s.cfg.TranscodeMode {
 	case config.TranscodeAll:
-		return true
+		if isLosslessSong(sg) || sg.IsCueTrack {
+			return true
+		}
+		return !s.shouldSkipLossyReencode(sg)
 	case config.TranscodeLossless:
 		return isLosslessSong(sg)
 	case config.TranscodeNone:

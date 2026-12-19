@@ -1247,3 +1247,288 @@ func TestCueNextTrackPrefetchDebounceAndCancel(t *testing.T) {
 	}
 	_ = t3
 }
+
+func TestTranscodeOverrideLowerBoundAndDownloadIsolation(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := db.Open(filepath.Join(tmp, "library.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	flacPath := filepath.Join(tmp, "track.flac")
+	if out, err := exec.Command("ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=1", "-c:a", "flac", flacPath).CombinedOutput(); err != nil {
+		t.Fatalf("generate test flac: %v (%s)", err, string(out))
+	}
+
+	tx, _ := store.DB.Begin()
+	artID, _ := db.UpsertArtist(tx, "Art")
+	albID, _ := db.UpsertAlbum(tx, db.AlbumRecord{ArtistID: artID, Name: "Alb", ArtistName: "Art", DirPath: tmp, SongCount: 1})
+	flacID, _ := db.UpsertSong(tx, db.SongRecord{AlbumID: albID, ArtistID: artID, SourcePath: flacPath, TrackNo: 1, DiscNo: 1, Title: "FLAC", Artist: "Art", Album: "Alb", DurationSec: 1, Suffix: "flac", ContentType: "audio/flac", BitRate: 900, ContentFP: "fp_ov_flac"})
+	_ = tx.Commit()
+
+	// Case 1: override=true, non-whitelisted, mode=lossless, opus 128k
+	cfg := config.Default()
+	cfg.MediaRoot = tmp
+	cfg.CoverCacheDir = filepath.Join(tmp, "covers")
+	cfg.TranscodeCacheDir = filepath.Join(tmp, "transcode")
+	cfg.TranscodeMode = config.TranscodeLossless
+	cfg.TranscodeFormat = "opus"
+	cfg.TranscodeBitRate = 128
+	cfg.TranscodeOverride = true
+	cfg.TranscodeWhitelist = "127.0.0.1"
+	srv, err := NewServer(cfg, store, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := srv.Handler()
+
+	doReq := func(method, target, remoteIP string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, target, nil)
+		req.RemoteAddr = remoteIP + ":5000"
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Client asks for raw on 4G -> forced to opus 128k
+	rRaw := doReq(http.MethodHead, fmt.Sprintf("/rest/stream.view?u=u&v=1.16.1&c=c1&id=%d&format=raw", flacID), "203.0.113.10")
+	if rRaw.Code != http.StatusOK || rRaw.Header().Get("Content-Type") != "audio/ogg" || rRaw.Header().Get("ETag") != fmt.Sprintf(`"tx-%d-ogg-128"`, flacID) {
+		t.Fatalf("override raw on 4G want audio/ogg tx-128, got code=%d ct=%s etag=%s", rRaw.Code, rRaw.Header().Get("Content-Type"), rRaw.Header().Get("ETag"))
+	}
+
+	// Client asks for mp3 320k on 4G -> keeps client lossy format (mp3) and caps bitrate to 128k
+	rMp3 := doReq(http.MethodHead, fmt.Sprintf("/rest/stream.view?u=u&v=1.16.1&c=c2&id=%d&format=mp3&maxBitRate=320", flacID), "203.0.113.10")
+	if rMp3.Code != http.StatusOK || rMp3.Header().Get("Content-Type") != "audio/mpeg" || rMp3.Header().Get("ETag") != fmt.Sprintf(`"tx-%d-mp3-128"`, flacID) {
+		t.Fatalf("override mp3 320k on 4G want audio/mpeg tx-128, got code=%d ct=%s etag=%s", rMp3.Code, rMp3.Header().Get("Content-Type"), rMp3.Header().Get("ETag"))
+	}
+
+	// Client asks for opus 96k on 4G -> respects lower client bitrate 96k
+	rLow := doReq(http.MethodHead, fmt.Sprintf("/rest/stream.view?u=u&v=1.16.1&c=c3&id=%d&format=opus&maxBitRate=96", flacID), "203.0.113.10")
+	if rLow.Code != http.StatusOK || rLow.Header().Get("Content-Type") != "audio/ogg" || rLow.Header().Get("ETag") != fmt.Sprintf(`"tx-%d-ogg-96"`, flacID) {
+		t.Fatalf("override opus 96k on 4G want audio/ogg tx-96, got code=%d ct=%s etag=%s", rLow.Code, rLow.Header().Get("Content-Type"), rLow.Header().Get("ETag"))
+	}
+
+	// /rest/download must NOT be affected by override
+	rDl := doReq(http.MethodHead, fmt.Sprintf("/rest/download.view?u=u&v=1.16.1&c=c4&id=%d&format=opus&maxBitRate=64", flacID), "203.0.113.10")
+	if rDl.Code != http.StatusOK || rDl.Header().Get("Content-Type") != "audio/flac" {
+		t.Fatalf("download must ignore override and stay audio/flac, got code=%d ct=%s", rDl.Code, rDl.Header().Get("Content-Type"))
+	}
+
+	// Case 2: override=false (default) -> client format=raw still wins
+	cfg.TranscodeOverride = false
+	srvOff, err := NewServer(cfg, store, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqOff := httptest.NewRequest(http.MethodHead, fmt.Sprintf("/rest/stream.view?u=u&v=1.16.1&c=c5&id=%d&format=raw", flacID), nil)
+	reqOff.RemoteAddr = "203.0.113.10:5000"
+	recOff := httptest.NewRecorder()
+	srvOff.Handler().ServeHTTP(recOff, reqOff)
+	if recOff.Code != http.StatusOK || recOff.Header().Get("Content-Type") != "audio/flac" {
+		t.Fatalf("override=false raw should stay audio/flac, got code=%d ct=%s", recOff.Code, recOff.Header().Get("Content-Type"))
+	}
+}
+
+func TestLossyMinBitRateAndMpcCompat(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := db.Open(filepath.Join(tmp, "library.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	mp3LowPath := filepath.Join(tmp, "low192.mp3")
+	mp3HighPath := filepath.Join(tmp, "high320.mp3")
+	mpcPath := filepath.Join(tmp, "track.mpc")
+	if out, err := exec.Command("ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=1", "-c:a", "libmp3lame", "-b:a", "192k", mp3LowPath).CombinedOutput(); err != nil {
+		t.Fatalf("generate low mp3: %v (%s)", err, string(out))
+	}
+	if out, err := exec.Command("ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=1", "-c:a", "libmp3lame", "-b:a", "320k", mp3HighPath).CombinedOutput(); err != nil {
+		t.Fatalf("generate high mp3: %v (%s)", err, string(out))
+	}
+	_ = os.WriteFile(mpcPath, []byte("mpc-stub"), 0o644)
+
+	tx, _ := store.DB.Begin()
+	artID, _ := db.UpsertArtist(tx, "Art")
+	albID, _ := db.UpsertAlbum(tx, db.AlbumRecord{ArtistID: artID, Name: "Alb", ArtistName: "Art", DirPath: tmp, SongCount: 3})
+	lowID, _ := db.UpsertSong(tx, db.SongRecord{AlbumID: albID, ArtistID: artID, SourcePath: mp3LowPath, TrackNo: 1, DiscNo: 1, Title: "MP3-192", Artist: "Art", Album: "Alb", DurationSec: 1, Suffix: "mp3", ContentType: "audio/mpeg", BitRate: 192, ContentFP: "fp_mp3_192"})
+	highID, _ := db.UpsertSong(tx, db.SongRecord{AlbumID: albID, ArtistID: artID, SourcePath: mp3HighPath, TrackNo: 2, DiscNo: 1, Title: "MP3-320", Artist: "Art", Album: "Alb", DurationSec: 1, Suffix: "mp3", ContentType: "audio/mpeg", BitRate: 320, ContentFP: "fp_mp3_320"})
+	mpcID, _ := db.UpsertSong(tx, db.SongRecord{AlbumID: albID, ArtistID: artID, SourcePath: mpcPath, TrackNo: 3, DiscNo: 1, Title: "MPC-180", Artist: "Art", Album: "Alb", DurationSec: 1, Suffix: "mpc", ContentType: "audio/x-musepack", BitRate: 180, ContentFP: "fp_mpc_180"})
+	_ = tx.Commit()
+
+	cfg := config.Default()
+	cfg.MediaRoot = tmp
+	cfg.CoverCacheDir = filepath.Join(tmp, "covers")
+	cfg.TranscodeCacheDir = filepath.Join(tmp, "transcode")
+	cfg.TranscodeMode = config.TranscodeAll
+	cfg.TranscodeFormat = "opus"
+	cfg.TranscodeBitRate = 128
+	cfg.TranscodeLossyMinBitRate = 256
+	cfg.TranscodeMpcFormat = "opus"
+	cfg.TranscodeMpcBitRate = 192
+	cfg.TranscodeWhitelist = "127.0.0.1"
+	srv, err := NewServer(cfg, store, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := srv.Handler()
+
+	doHead := func(target, remoteIP string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodHead, target, nil)
+		req.RemoteAddr = remoteIP + ":5000"
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 192k MP3 < 256k threshold: skipped under mode=all AND even when client asks for opus 128k
+	rLowAuto := doHead(fmt.Sprintf("/rest/stream.view?u=u&v=1.16.1&c=c1&id=%d", lowID), "203.0.113.10")
+	if rLowAuto.Code != http.StatusOK || rLowAuto.Header().Get("Content-Type") != "audio/mpeg" || !strings.HasPrefix(rLowAuto.Header().Get("ETag"), `"raw-`) {
+		t.Fatalf("192k mp3 under mode=all should serve direct, got code=%d ct=%s etag=%s", rLowAuto.Code, rLowAuto.Header().Get("Content-Type"), rLowAuto.Header().Get("ETag"))
+	}
+	rLowClient := doHead(fmt.Sprintf("/rest/stream.view?u=u&v=1.16.1&c=c2&id=%d&format=opus&maxBitRate=128", lowID), "203.0.113.10")
+	if rLowClient.Code != http.StatusOK || rLowClient.Header().Get("Content-Type") != "audio/mpeg" || !strings.HasPrefix(rLowClient.Header().Get("ETag"), `"raw-`) {
+		t.Fatalf("192k mp3 with client opus request should skip re-encode, got code=%d ct=%s etag=%s", rLowClient.Code, rLowClient.Header().Get("Content-Type"), rLowClient.Header().Get("ETag"))
+	}
+
+	// 320k MP3 >= 256k threshold: transcodes to opus 128k on 4G
+	rHigh := doHead(fmt.Sprintf("/rest/stream.view?u=u&v=1.16.1&c=c3&id=%d", highID), "203.0.113.10")
+	if rHigh.Code != http.StatusOK || rHigh.Header().Get("Content-Type") != "audio/ogg" || rHigh.Header().Get("ETag") != fmt.Sprintf(`"tx-%d-ogg-128"`, highID) {
+		t.Fatalf("320k mp3 should transcode to audio/ogg tx-128, got code=%d ct=%s etag=%s", rHigh.Code, rHigh.Header().Get("Content-Type"), rHigh.Header().Get("ETag"))
+	}
+
+	// 180k MPC is exempt from 256k threshold: whitelisted uses TranscodeMpcFormat (opus 192k)
+	rMpcLan := doHead(fmt.Sprintf("/rest/stream.view?u=u&v=1.16.1&c=c4&id=%d", mpcID), "127.0.0.1")
+	if rMpcLan.Code != http.StatusOK || rMpcLan.Header().Get("Content-Type") != "audio/ogg" || rMpcLan.Header().Get("ETag") != fmt.Sprintf(`"tx-%d-ogg-192"`, mpcID) {
+		t.Fatalf("mpc on LAN should transcode to audio/ogg tx-192, got code=%d ct=%s etag=%s", rMpcLan.Code, rMpcLan.Header().Get("Content-Type"), rMpcLan.Header().Get("ETag"))
+	}
+
+	// Switching MPC compat format to mp3 @ 256k
+	cfg.TranscodeMpcFormat = "mp3"
+	cfg.TranscodeMpcBitRate = 256
+	srvMpcMp3, err := NewServer(cfg, store, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqMpcMp3 := httptest.NewRequest(http.MethodHead, fmt.Sprintf("/rest/stream.view?u=u&v=1.16.1&c=c5&id=%d&format=raw", mpcID), nil)
+	reqMpcMp3.RemoteAddr = "127.0.0.1:5000"
+	recMpcMp3 := httptest.NewRecorder()
+	srvMpcMp3.Handler().ServeHTTP(recMpcMp3, reqMpcMp3)
+	if recMpcMp3.Code != http.StatusOK || recMpcMp3.Header().Get("Content-Type") != "audio/mpeg" || recMpcMp3.Header().Get("ETag") != fmt.Sprintf(`"tx-%d-mp3-256"`, mpcID) {
+		t.Fatalf("mpc mp3 compat with raw req should transcode to audio/mpeg tx-256, got code=%d ct=%s etag=%s", recMpcMp3.Code, recMpcMp3.Header().Get("Content-Type"), recMpcMp3.Header().Get("ETag"))
+	}
+
+	// Check toChild advertises transcoded suffix/contentType consistently
+	mpcSong, _ := srvMpcMp3.store.GetSongByID(mpcID)
+	child := srvMpcMp3.toChild(*mpcSong, "", true)
+	if child.TranscodedSuffix != "mp3" || child.TranscodedContentType != "audio/mpeg" {
+		t.Fatalf("toChild for mpc on LAN want mp3/audio/mpeg, got %s/%s", child.TranscodedSuffix, child.TranscodedContentType)
+	}
+
+	// Setting mpc_format=mpc serves .mpc directly without transcoding
+	cfg.TranscodeMpcFormat = "mpc"
+	srvMpcDirect, err := NewServer(cfg, store, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqMpcDirect := httptest.NewRequest(http.MethodHead, fmt.Sprintf("/rest/stream.view?u=u&v=1.16.1&c=c6&id=%d", mpcID), nil)
+	reqMpcDirect.RemoteAddr = "127.0.0.1:5000"
+	recMpcDirect := httptest.NewRecorder()
+	srvMpcDirect.Handler().ServeHTTP(recMpcDirect, reqMpcDirect)
+	if recMpcDirect.Code != http.StatusOK || recMpcDirect.Header().Get("Content-Type") != "audio/x-musepack" || !strings.HasPrefix(recMpcDirect.Header().Get("ETag"), `"raw-`) {
+		t.Fatalf("mpc direct mode on LAN want audio/x-musepack raw ETag, got code=%d ct=%s etag=%s", recMpcDirect.Code, recMpcDirect.Header().Get("Content-Type"), recMpcDirect.Header().Get("ETag"))
+	}
+	childDirect := srvMpcDirect.toChild(*mpcSong, "", true)
+	if childDirect.TranscodedSuffix != "" || childDirect.TranscodedContentType != "" {
+		t.Fatalf("toChild for mpc direct mode should omit transcoded fields, got %s/%s", childDirect.TranscodedSuffix, childDirect.TranscodedContentType)
+	}
+}
+
+func TestInterceptLossyToFlacRequest(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := db.Open(filepath.Join(tmp, "library.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	mpcPath := filepath.Join(tmp, "track.mpc")
+	mp3HighPath := filepath.Join(tmp, "high320.mp3")
+	mp3LowPath := filepath.Join(tmp, "low192.mp3")
+	_ = os.WriteFile(mpcPath, []byte("mpc-stub"), 0o644)
+	_ = os.WriteFile(mp3HighPath, []byte("mp3-320-stub"), 0o644)
+	_ = os.WriteFile(mp3LowPath, []byte("mp3-192-stub"), 0o644)
+
+	tx, _ := store.DB.Begin()
+	artID, _ := db.UpsertArtist(tx, "Art")
+	albID, _ := db.UpsertAlbum(tx, db.AlbumRecord{ArtistID: artID, Name: "Alb", ArtistName: "Art", DirPath: tmp, SongCount: 3})
+	mpcID, _ := db.UpsertSong(tx, db.SongRecord{AlbumID: albID, ArtistID: artID, SourcePath: mpcPath, TrackNo: 1, DiscNo: 1, Title: "MPC-278", Artist: "Art", Album: "Alb", DurationSec: 10, Suffix: "mpc", ContentType: "audio/x-musepack", BitRate: 278, ContentFP: "fp_int_mpc"})
+	highID, _ := db.UpsertSong(tx, db.SongRecord{AlbumID: albID, ArtistID: artID, SourcePath: mp3HighPath, TrackNo: 2, DiscNo: 1, Title: "MP3-320", Artist: "Art", Album: "Alb", DurationSec: 10, Suffix: "mp3", ContentType: "audio/mpeg", BitRate: 320, ContentFP: "fp_int_320"})
+	lowID, _ := db.UpsertSong(tx, db.SongRecord{AlbumID: albID, ArtistID: artID, SourcePath: mp3LowPath, TrackNo: 3, DiscNo: 1, Title: "MP3-192", Artist: "Art", Album: "Alb", DurationSec: 10, Suffix: "mp3", ContentType: "audio/mpeg", BitRate: 192, ContentFP: "fp_int_192"})
+	_ = tx.Commit()
+
+	doHead := func(cfg config.Config, songID int64, remoteIP string) *httptest.ResponseRecorder {
+		srv, err := NewServer(cfg, store, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodHead, fmt.Sprintf("/rest/stream.view?u=u&v=1.16.1&c=Symfonium&id=%d&format=flac", songID), nil)
+		req.RemoteAddr = remoteIP + ":5000"
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	baseCfg := config.Default()
+	baseCfg.MediaRoot = tmp
+	baseCfg.CoverCacheDir = filepath.Join(tmp, "covers")
+	baseCfg.TranscodeCacheDir = filepath.Join(tmp, "transcode")
+	baseCfg.TranscodeWhitelist = "127.0.0.1"
+	baseCfg.TranscodeFormat = "opus"
+	baseCfg.TranscodeBitRate = 128
+	baseCfg.TranscodeLossyMinBitRate = 256
+
+	// 1. MPC with mpc_format=opus 160k on LAN -> intercepted to opus 160k
+	cfg1 := baseCfg
+	cfg1.TranscodeMode = config.TranscodeLossless
+	cfg1.TranscodeMpcFormat = "opus"
+	cfg1.TranscodeMpcBitRate = 160
+	r1 := doHead(cfg1, mpcID, "127.0.0.1")
+	if r1.Code != http.StatusOK || r1.Header().Get("Content-Type") != "audio/ogg" || r1.Header().Get("ETag") != fmt.Sprintf(`"tx-%d-ogg-160"`, mpcID) {
+		t.Fatalf("mpc opus compat + flac req want audio/ogg tx-160, got code=%d ct=%s etag=%s", r1.Code, r1.Header().Get("Content-Type"), r1.Header().Get("ETag"))
+	}
+
+	// 2. MPC with mpc_format=mpc (direct) on LAN + mode=lossless (format=opus 128k) -> intercepted to configured opus 128k
+	cfg2 := baseCfg
+	cfg2.TranscodeMode = config.TranscodeLossless
+	cfg2.TranscodeMpcFormat = "mpc"
+	r2 := doHead(cfg2, mpcID, "127.0.0.1")
+	if r2.Code != http.StatusOK || r2.Header().Get("Content-Type") != "audio/ogg" || r2.Header().Get("ETag") != fmt.Sprintf(`"tx-%d-ogg-128"`, mpcID) {
+		t.Fatalf("mpc direct + flac req with opus 128k config want audio/ogg tx-128, got code=%d ct=%s etag=%s", r2.Code, r2.Header().Get("Content-Type"), r2.Header().Get("ETag"))
+	}
+
+	// 3. 320k MP3 on 4G with mode=all -> intercepted to configured opus 128k
+	cfg3 := baseCfg
+	cfg3.TranscodeMode = config.TranscodeAll
+	r3 := doHead(cfg3, highID, "203.0.113.10")
+	if r3.Code != http.StatusOK || r3.Header().Get("Content-Type") != "audio/ogg" || r3.Header().Get("ETag") != fmt.Sprintf(`"tx-%d-ogg-128"`, highID) {
+		t.Fatalf("320k mp3 mode=all + flac req want audio/ogg tx-128, got code=%d ct=%s etag=%s", r3.Code, r3.Header().Get("Content-Type"), r3.Header().Get("ETag"))
+	}
+
+	// 4. 320k MP3 with mode=none -> intercepted to configured TranscodeFormat/TranscodeBitRate (opus 128k)
+	cfg4 := baseCfg
+	cfg4.TranscodeMode = config.TranscodeNone
+	r4 := doHead(cfg4, highID, "203.0.113.10")
+	if r4.Code != http.StatusOK || r4.Header().Get("Content-Type") != "audio/ogg" || r4.Header().Get("ETag") != fmt.Sprintf(`"tx-%d-ogg-128"`, highID) {
+		t.Fatalf("320k mp3 mode=none + flac req want audio/ogg tx-128, got code=%d ct=%s etag=%s", r4.Code, r4.Header().Get("Content-Type"), r4.Header().Get("ETag"))
+	}
+
+	// 5. 192k MP3 with mode=lossless -> intercepted, then skipped by lossy_min_bitrate (direct raw mp3)
+	cfg5 := baseCfg
+	cfg5.TranscodeMode = config.TranscodeLossless
+	r5 := doHead(cfg5, lowID, "203.0.113.10")
+	if r5.Code != http.StatusOK || r5.Header().Get("Content-Type") != "audio/mpeg" || !strings.HasPrefix(r5.Header().Get("ETag"), `"raw-`) {
+		t.Fatalf("192k mp3 + flac req should serve direct raw mp3, got code=%d ct=%s etag=%s", r5.Code, r5.Header().Get("Content-Type"), r5.Header().Get("ETag"))
+	}
+}

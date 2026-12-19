@@ -173,6 +173,8 @@ func contentTypeForSuffix(suffix string) string {
 		return "audio/x-ape"
 	case "tta":
 		return "audio/x-tta"
+	case "mpc":
+		return "audio/x-musepack"
 	default:
 		return "application/octet-stream"
 	}

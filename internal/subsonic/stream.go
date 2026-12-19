@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"mini-subsonic/internal/config"
 	"mini-subsonic/internal/db"
 )
 
@@ -137,6 +138,24 @@ func hasPositiveByteRange(r *http.Request) bool {
 	return err == nil && start > 0
 }
 
+func (s *Server) policyTranscodeTarget(song db.SongRecord) (format string, bitRate int) {
+	if s.needsLossyCompatTranscode(song.Suffix) && s.cfg.TranscodeMode != config.TranscodeAll {
+		return s.cfg.TranscodeMpcFormat, s.cfg.TranscodeMpcBitRate
+	}
+	if s.cfg.TranscodeMode == config.TranscodeNone {
+		if needsLosslessDecode(song.Suffix) {
+			return "flac", 0
+		}
+		if song.IsCueTrack {
+			if isLosslessSong(song) {
+				return "flac", 0
+			}
+			return "mp3", song.BitRate
+		}
+	}
+	return s.cfg.TranscodeFormat, s.cfg.TranscodeBitRate
+}
+
 func directFileETag(song *db.SongRecord, size int64, mtime time.Time) string {
 	return fmt.Sprintf(`"raw-%d-%d-%d"`, song.ID, mtime.Unix(), size)
 }
@@ -180,13 +199,14 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	explicitClientParams := reqFormat != "" || maxBitRate > 0
 	whitelisted := s.isWhitelisted(r)
 	positiveRange := hasPositiveByteRange(r)
-	directCapable := !song.IsCueTrack && !needsLosslessDecode(song.Suffix) && timeOffset == 0
+	isMpc := s.needsLossyCompatTranscode(song.Suffix)
+	directCapable := !song.IsCueTrack && !needsLosslessDecode(song.Suffix) && !isMpc && timeOffset == 0
 	now := time.Now()
 
 	// Sticky per-(user, client, song_id) session: keeps in-progress or pre-cached tracks
 	// on the same format across Wi-Fi <-> cellular IP switches.
 	stickyHit := false
-	if !explicitClientParams {
+	if !explicitClientParams || s.cfg.TranscodeOverride {
 		if sess, ok := s.streamSessions.Get(user, client, song.ID, now); ok {
 			stickyHit = true
 			if sess.direct && directCapable {
@@ -202,40 +222,106 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	if !stickyHit {
 		if !whitelisted {
 			policyHit := s.shouldTranscodeSong(*song)
-			if !explicitClientParams {
-				if policyHit {
+			policyFmt, policyBR := s.policyTranscodeTarget(*song)
+			if policyHit {
+				if !explicitClientParams {
 					// Allow mid-track / pre-cached raw byte-range continuation to finish cleanly.
 					if positiveRange && directCapable {
 						reqFormat = ""
 						maxBitRate = 0
 					} else {
-						reqFormat = s.cfg.TranscodeFormat
-						maxBitRate = s.cfg.TranscodeBitRate
+						reqFormat = policyFmt
+						maxBitRate = policyBR
 					}
-				} else if song.IsCueTrack && !isLosslessSong(*song) {
-					// Lossy CUE mix under lossless-only mode: slice as MP3 preserving source bitrate.
+				} else if s.cfg.TranscodeOverride {
+					// Lower-bound override: enforce server policy when client asks for raw/higher tier,
+					// while respecting a client's explicit lossy format and any lower maxBitRate.
+					if policyFmt == "flac" {
+						if !isLossyFormat(reqFormat) {
+							reqFormat = "flac"
+							maxBitRate = 0
+						}
+					} else if positiveRange && directCapable {
+						reqFormat = ""
+						maxBitRate = 0
+					} else {
+						if !isLossyFormat(reqFormat) {
+							reqFormat = policyFmt
+						}
+						if maxBitRate <= 0 || (policyBR > 0 && maxBitRate > policyBR) {
+							maxBitRate = policyBR
+						}
+					}
+				}
+			} else if !explicitClientParams && song.IsCueTrack && !isLosslessSong(*song) {
+				// Lossy CUE mix under lossless-only mode: slice as MP3 preserving source bitrate.
+				reqFormat = "mp3"
+				maxBitRate = song.BitRate
+			}
+		} else {
+			if isMpc && (!explicitClientParams || reqFormat == "" || reqFormat == "raw") {
+				reqFormat = s.cfg.TranscodeMpcFormat
+				maxBitRate = s.cfg.TranscodeMpcBitRate
+			} else if (song.IsCueTrack || needsLosslessDecode(song.Suffix)) && !explicitClientParams {
+				if isLosslessSong(*song) {
+					reqFormat = "flac"
+				} else {
 					reqFormat = "mp3"
 					maxBitRate = song.BitRate
 				}
 			}
-		} else if (song.IsCueTrack || needsLosslessDecode(song.Suffix)) && !explicitClientParams {
-			if isLosslessSong(*song) {
-				reqFormat = "flac"
-			} else {
-				reqFormat = "mp3"
-				maxBitRate = song.BitRate
-			}
 		}
+	}
+
+	// Intercept lossy-to-FLAC stream requests to prevent 3-4x bandwidth/cache bloat
+	// (e.g. clients requesting format=flac for unsupported lossy formats like .mpc).
+	if !isLosslessSong(*song) && strings.EqualFold(reqFormat, "flac") {
+		if isMpc {
+			if whitelisted {
+				reqFormat = s.cfg.TranscodeMpcFormat
+				maxBitRate = s.cfg.TranscodeMpcBitRate
+			} else {
+				reqFormat, maxBitRate = s.policyTranscodeTarget(*song)
+			}
+		} else {
+			reqFormat = s.cfg.TranscodeFormat
+			maxBitRate = s.cfg.TranscodeBitRate
+		}
+		slog.Info("intercepted lossy-to-flac stream request",
+			"user", user,
+			"client", client,
+			"song_id", song.ID,
+			"source_suffix", song.Suffix,
+			"whitelisted", whitelisted,
+			"target_format", reqFormat,
+			"target_bitrate_kbps", maxBitRate,
+		)
+	}
+
+	// Skip lossy-to-lossy re-encoding when source bitrate is below TranscodeLossyMinBitRate
+	// (exempting .mpc, same-format lossy CUE stream-copy slices, and timeOffset seeks).
+	isSameFormatLossyCueCopy := song.IsCueTrack && !isLosslessSong(*song) &&
+		(reqFormat == "" || reqFormat == "raw" || (strings.EqualFold(reqFormat, song.Suffix) && (maxBitRate <= 0 || (song.BitRate > 0 && maxBitRate >= song.BitRate))))
+	wantsLossyReencode := !isLosslessSong(*song) && !isMpc && timeOffset == 0 && !isSameFormatLossyCueCopy &&
+		((reqFormat != "" && reqFormat != "raw") || (maxBitRate > 0 && (song.BitRate == 0 || maxBitRate < song.BitRate)))
+	if wantsLossyReencode && s.shouldSkipLossyReencode(*song) {
+		if song.IsCueTrack {
+			reqFormat = "raw"
+		} else {
+			reqFormat = ""
+		}
+		maxBitRate = 0
 	}
 
 	needsSliceOrTranscode := song.IsCueTrack ||
 		needsLosslessDecode(song.Suffix) ||
+		isMpc ||
 		timeOffset > 0 ||
 		(reqFormat != "" && reqFormat != "raw") ||
 		(maxBitRate > 0 && (song.BitRate == 0 || maxBitRate < song.BitRate))
 
 	// Record sticky delivery decision on actual GET requests.
-	if r.Method != http.MethodHead && !explicitClientParams {
+	if r.Method != http.MethodHead && (!explicitClientParams || s.cfg.TranscodeOverride) {
 		s.streamSessions.Put(user, client, song.ID, !needsSliceOrTranscode, reqFormat, maxBitRate, now)
 	}
 
@@ -350,6 +436,11 @@ func (s *Server) streamWithFFmpeg(w http.ResponseWriter, r *http.Request, song *
 		return
 	}
 
+	logBitRate := maxBitRate
+	if outFormat == "flac" {
+		logBitRate = 0
+	}
+
 	// File-backed transcode/CUE cache: enables exact Content-Length, Accept-Ranges: bytes (206),
 	// and full seekbar support in Android ExoPlayer (Symfonium / SubsonicPlayer).
 	if useCache {
@@ -368,7 +459,7 @@ func (s *Server) streamWithFFmpeg(w http.ResponseWriter, r *http.Request, song *
 				"whitelisted", whitelisted,
 				"sticky", stickyHit,
 				"format", outFormat,
-				"bitrate_kbps", maxBitRate,
+				"bitrate_kbps", logBitRate,
 				"is_cue", song.IsCueTrack,
 				"range", r.Header.Get("Range"),
 			)
@@ -394,7 +485,7 @@ func (s *Server) streamWithFFmpeg(w http.ResponseWriter, r *http.Request, song *
 		"whitelisted", whitelisted,
 		"sticky", stickyHit,
 		"format", outFormat,
-		"bitrate_kbps", maxBitRate,
+		"bitrate_kbps", logBitRate,
 		"is_cue", song.IsCueTrack,
 		"start_sec", effectiveStart,
 		"duration_sec", effectiveDur,

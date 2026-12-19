@@ -19,7 +19,7 @@
   - 完全支持媒体库以 `:ro` 只读方式挂载，支持将多个宿主机目录挂载为 `/music` 下的不同子目录。
   - CUE 整轨拆轨、字符集自动识别转码、封面与歌词缓存等全部在内存、缓存目录与 SQLite 中完成，**绝不修改媒体库任何原始文件**。
 - **多格式音频与 CUE 整轨拆轨**
-  - 支持 `.mp3`、`.m4a`（AAC / ALAC）、`.aac`、`.opus`、`.flac`、`.tak`（TAK 2.x）、`.wv`（WavPack）、`.ape`、`.tta`。
+  - 支持 `.mp3`、`.m4a`（AAC / ALAC）、`.aac`、`.opus`、`.flac`、`.tak`（TAK 2.x）、`.wv`（WavPack）、`.ape`、`.tta`、`.mpc`（Musepack）。
   - 支持内嵌 `CUESHEET`、按需外部 `.cue` 回退与超长有损 Mix 自动拆轨；原生兼容 UTF-8 / UTF-16 / Shift-JIS / GB18030 及老式 MP3 的 ID3v1 编码自动修复。
   - 支持目录内 `.nomedia` 文件递归排除。
 - **智能转码、白名单与可拖动缓存**
@@ -67,6 +67,32 @@ docker compose exec mini-subsonic mini-subsonic scan
 | `MINI_SUBSONIC_TRANSCODE_FORMAT` | `opus` | 转码目标格式：`opus`（默认）或 `mp3`。 |
 | `MINI_SUBSONIC_TRANSCODE_BITRATE` | `128` | 默认转码目标码率（kbps）。 |
 | `MINI_SUBSONIC_TRANSCODE_WHITELIST` | `""` | 不转码白名单（逗号分隔 IP 或 CIDR 网段）。 |
+| `MINI_SUBSONIC_TRANSCODE_OVERRIDE` | `false` | 仅作用于 `/rest/stream`：与客户端请求的格式/码率取下界（不影响 `/rest/download`）。 |
+| `MINI_SUBSONIC_TRANSCODE_LOSSY_MIN_BITRATE` | `256` | 允许有损二次转码的源码率阈值（kbps，`0` 为关闭；`.mpc` 豁免）。 |
+| `MINI_SUBSONIC_TRANSCODE_MPC_FORMAT` | `opus` | `.mpc` 兼容转码目标格式：`opus`（默认）、`mp3` 或 `mpc`（直出不转码）。 |
+| `MINI_SUBSONIC_TRANSCODE_MPC_BITRATE` | `192` | `.mpc` 兼容转码目标码率（kbps）。 |
+
+#### 转码参数优先级说明
+
+- **`override`（仅作用于 `/rest/stream`，不影响 `/rest/download`）**：
+  - `false`（默认）：只要客户端显式传入 `format` 或 `maxBitRate`，即以客户端参数为准（但低码率有损源仍受 `lossy_min_bitrate` 保护，且非 `mpc` 兼容模式下的 `.mpc` 在白名单内遇到 `format=raw` 或无参时仍强制兼容转码）。
+  - `true`：在非白名单且命中服务端转码策略时，按**服务端策略与客户端参数取下界**执行（客户端请求 `raw`/无损或更高码率会被压回服务端策略；双方都是有损格式时码率取较小值，格式优先尊重客户端请求以兼容 iOS 等客户端）。
+- **`lossy_min_bitrate`（默认 `256` kbps，`0` 为关闭）**：
+  - 仅在 `transcode.mode=all` 或客户端主动请求对有损文件二次转码时生效；源码率低于阈值的非 `.mpc` 有损单轨直接返回原文件（有损 CUE 分轨保持 `-c:a copy` 流复制缓存键不变）。
+- **`.mpc`（Musepack）的 `mpc_format` / `mpc_bitrate` 与全局 `format` / `bitrate` 分工**：
+  - 当 `mpc_format=mpc` 时：`.mpc` 按普通有损直出文件处理（白名单及 `lossless`/`none` 下直接传输原始 `.mpc`；非白名单且 `mode=all` 时受 `lossy_min_bitrate` 和 `override` 约束）。
+  - 当 `mpc_format` 为 `opus` 或 `mp3` 时（豁免 `lossy_min_bitrate`）：
+
+| 场景 | 生效的格式参数 | 生效的码率参数 |
+|---|---|---|
+| **白名单内（LAN）**，任意 `mode` | `MPC_FORMAT` | **`MPC_BITRATE`**（默认 `192k`） |
+| **非白名单** + `mode=lossless` 或 `none` | `MPC_FORMAT` | **`MPC_BITRATE`**（默认 `192k`） |
+| **非白名单** + `mode=all` | `TRANSCODE_FORMAT` | **`TRANSCODE_BITRATE`**（默认 `128k`） |
+
+> 简单记法：`MPC_BITRATE` 负责“为了兼容播放而转码”的码率；`TRANSCODE_BITRATE` 负责“`mode=all` 外网省流统一压制”的码率。若开启 `override=true`，非白名单下先按上表确定服务端基准码率，再与客户端 `maxBitRate` 取较小值。
+
+- **有损源误请求 `format=flac` 的降级拦截提醒**：
+  - 即使配置了 `MINI_SUBSONIC_TRANSCODE_MODE=none`（不转码），若服务端检测到客户端发出了不合理的转码请求（例如对有损源文件请求 `format=flac`），也会自动拦截并改按 **`MINI_SUBSONIC_TRANSCODE_FORMAT` + `MINI_SUBSONIC_TRANSCODE_BITRATE`**（或 `.mpc` 兼容模式下对应的 `MPC_FORMAT` + `MPC_BITRATE`）推流，以避免 3～4 倍的流量与缓存膨胀（随后仍受 `lossy_min_bitrate` 规则保护）。
 
 ---
 
@@ -85,7 +111,7 @@ A lightweight personal **Subsonic / OpenSubsonic** compatible music backend buil
   - Fully supports `:ro` read-only mounts, including mounting multiple host folders under `/music`.
   - All CUE splitting, charset conversion, and artwork/lyrics caching run in memory, cache dirs, and SQLite — **never modifying source files**.
 - **Multi-Format Audio & CUE Sheet Splitting**
-  - Supports `.mp3`, `.m4a` (AAC / ALAC), `.aac`, `.opus`, `.flac`, `.tak` (TAK 2.x), `.wv` (WavPack), `.ape`, and `.tta`.
+  - Supports `.mp3`, `.m4a` (AAC / ALAC), `.aac`, `.opus`, `.flac`, `.tak` (TAK 2.x), `.wv` (WavPack), `.ape`, `.tta`, and `.mpc` (Musepack).
   - Embedded `CUESHEET`, on-demand external `.cue` fallback, and long lossy mix splitting; automatic UTF-8 / UTF-16 / Shift-JIS / GB18030 detection plus legacy MP3 ID3v1 charset recovery.
   - Recursive `.nomedia` directory exclusion.
 - **Smart Transcoding, Whitelist & Seekable Cache**
@@ -133,6 +159,32 @@ docker compose exec mini-subsonic mini-subsonic scan
 | `MINI_SUBSONIC_TRANSCODE_FORMAT` | `opus` | Target format: `opus` (default) or `mp3`. |
 | `MINI_SUBSONIC_TRANSCODE_BITRATE` | `128` | Default target transcode bitrate (kbps). |
 | `MINI_SUBSONIC_TRANSCODE_WHITELIST` | `""` | Comma-separated direct-play IPs or CIDR ranges. |
+| `MINI_SUBSONIC_TRANSCODE_OVERRIDE` | `false` | Stream-only lower-bound enforcement between server policy and client format/bitrate (does not affect `/rest/download`). |
+| `MINI_SUBSONIC_TRANSCODE_LOSSY_MIN_BITRATE` | `256` | Minimum source bitrate (kbps) for lossy-to-lossy re-encoding (`0` disables; `.mpc` exempt). |
+| `MINI_SUBSONIC_TRANSCODE_MPC_FORMAT` | `opus` | Compatibility transcode format for `.mpc`: `opus` (default), `mp3`, or `mpc` (direct stream). |
+| `MINI_SUBSONIC_TRANSCODE_MPC_BITRATE` | `192` | Compatibility transcode target bitrate (kbps) for `.mpc`. |
+
+#### Transcode Rule Precedence
+
+- **`override` (`/rest/stream` only; `/rest/download` is never affected)**:
+  - `false` (default): Explicit client `format` or `maxBitRate` takes precedence (while `lossy_min_bitrate` still skips low-bitrate lossy re-encoding, and non-`mpc` compat mode still transcodes `.mpc` on LAN when `format=raw` or omitted).
+  - `true`: On non-whitelisted requests matching server policy, enforces the **lower bound** between server policy and client parameters (`raw`/lossless or higher bitrates are clamped down to server policy; when both sides request lossy, the lower bitrate wins and the client's lossy format is kept for compatibility such as iOS).
+- **`lossy_min_bitrate` (default `256` kbps; `0` disables)**:
+  - Applies only when `transcode.mode=all` or a client request triggers lossy-to-lossy re-encoding. Non-`.mpc` lossy single tracks below the threshold stream directly (lossy CUE tracks keep `-c:a copy` slicing with unchanged cache keys).
+- **`.mpc` (Musepack): `mpc_format` / `mpc_bitrate` vs global `format` / `bitrate`**:
+  - When `mpc_format=mpc`: `.mpc` behaves like a normal direct-playable lossy file (streams raw on LAN / `lossless` / `none`, and follows `lossy_min_bitrate` and `override` on non-whitelisted `mode=all`).
+  - When `mpc_format` is `opus` or `mp3` (exempt from `lossy_min_bitrate`):
+
+| Scenario | Effective Format | Effective Bitrate |
+|---|---|---|
+| **Whitelisted (LAN)**, any `mode` | `MPC_FORMAT` | **`MPC_BITRATE`** (default `192k`) |
+| **Non-whitelisted** + `mode=lossless` or `none` | `MPC_FORMAT` | **`MPC_BITRATE`** (default `192k`) |
+| **Non-whitelisted** + `mode=all` | `TRANSCODE_FORMAT` | **`TRANSCODE_BITRATE`** (default `128k`) |
+
+> Rule of thumb: `MPC_BITRATE` governs compatibility transcoding; `TRANSCODE_BITRATE` governs unified `mode=all` bandwidth-saving transcoding. With `override=true`, the table sets the server baseline bitrate before taking `min(client maxBitRate, baseline)` on non-whitelisted requests.
+
+- **Lossy-to-FLAC interception note**:
+  - Even when `MINI_SUBSONIC_TRANSCODE_MODE=none`, if a client sends an erroneous request such as `format=flac` for a lossy source file, the server intercepts it and streams using **`MINI_SUBSONIC_TRANSCODE_FORMAT` + `MINI_SUBSONIC_TRANSCODE_BITRATE`** (or `MPC_FORMAT` + `MPC_BITRATE` when `.mpc` compatibility transcoding applies) to avoid 3–4x bandwidth and cache bloat (still respecting `lossy_min_bitrate` afterwards).
 
 ---
 

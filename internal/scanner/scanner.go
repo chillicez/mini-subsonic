@@ -35,6 +35,7 @@ var supportedAudioExts = map[string]bool{
 	".wv":   true,
 	".ape":  true,
 	".tta":  true,
+	".mpc":  true,
 }
 
 // Explicitly log exclusion for these external playlist / cue / metadata files.
