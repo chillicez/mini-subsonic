@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.9.4 (2026-12-20)
+
+### 中文
+- **修复 ID3v2 假 ISO-8859-1（Latin-1）编码的 CJK 标签乱码**：
+  - 新增 `applyLatin1CJKFallback`，检测 `title` / `artist` / `album` / `album_artist` / `albumartist` / `comment` / `genre` 中全部字符 `<= 0xFF` 且含 `U+0080..U+009F`（C1 控制字符）的标签，按 Latin-1 还原原始字节后复用 `decodeCueText` 自动识别 Shift-JIS / GB18030 转 UTF-8（不影响不含 C1 控制字符的真实西欧文字）。
+  - 升级 `scanSchemaVersion` 至 `9`，下次扫描自动重扫修复历史乱码记录（绝不修改媒体库源文件）。
+- **增强直出播放（`mode=direct`）诊断日志**：
+  - `user playback` 日志补充 `range` 字段（与 `transcode-cache` 对齐）。
+  - 新增 `playbackLogWriter`，在 `http.ServeContent` 返回后记录 `user playback done`（含 `status`、`bytes`、`duration_ms`、`range`、`canceled`），便于区分服务端/磁盘读取卡顿与客户端主动断开重连。
+
+### English
+- **Fix ID3v2 CJK Mojibake Mis-Tagged as ISO-8859-1 (Latin-1)**:
+  - Added `applyLatin1CJKFallback` to detect `title` / `artist` / `album` / `album_artist` / `albumartist` / `comment` / `genre` tags containing only `<= 0xFF` runes with at least one C1 control character (`U+0080..U+009F`), restoring raw bytes and decoding Shift-JIS / GB18030 via `decodeCueText` without affecting genuine Western European text.
+  - Bumped `scanSchemaVersion` to `9` so existing libraries automatically re-probe and repair previously indexed garbled rows (source files untouched).
+- **Direct Playback Diagnostic Logging (`mode=direct`)**:
+  - Added `range` to the `user playback` log line (matching `transcode-cache`).
+  - Wrapped `http.ServeContent` with `playbackLogWriter` to emit `user playback done` (`status`, `bytes`, `duration_ms`, `range`, `canceled`), making it easy to distinguish disk stalls from client-side disconnects/retries.
+
+---
+
 ## v0.9.3 (2026-12-19)
 
 ### 中文

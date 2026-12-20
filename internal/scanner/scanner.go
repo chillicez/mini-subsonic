@@ -19,7 +19,7 @@ import (
 
 // Bump scanSchemaVersion when track-building logic changes so existing libraries are re-probed once.
 const (
-	scanSchemaVersion   = "8"
+	scanSchemaVersion   = "9"
 	metaScanFingerprint = "scan_fingerprint"
 	maxProbeWorkers     = 4
 )

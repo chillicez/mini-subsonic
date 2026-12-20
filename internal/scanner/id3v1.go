@@ -79,6 +79,73 @@ func applyID3v1Fallback(path string, res *ProbeResult) {
 	applyIfGarbled("comment", parts[3])
 }
 
+// applyLatin1CJKFallback recovers ID3v2 tags where legacy tools stored raw Shift-JIS
+// or GB18030/GBK bytes with the ISO-8859-1 (0x00) encoding flag. Because ISO-8859-1 maps
+// every byte 0x00..0xFF cleanly to U+0000..U+00FF without U+FFFD, ffprobe emits C1 control
+// characters (U+0080..U+009F) that never appear in genuine Western European text.
+func applyLatin1CJKFallback(res *ProbeResult) {
+	if res == nil || len(res.Tags) == 0 {
+		return
+	}
+
+	keys := []string{"title", "artist", "album", "album_artist", "albumartist", "comment", "genre"}
+	var targetKeys []string
+	var rawFields [][]byte
+	for _, k := range keys {
+		val := res.Tags[k]
+		if !looksLikeMisencodedLatin1(val) {
+			continue
+		}
+		b := make([]byte, 0, len(val))
+		for _, r := range val {
+			if r == '\r' || r == '\n' {
+				b = append(b, ' ')
+			} else {
+				b = append(b, byte(r))
+			}
+		}
+		targetKeys = append(targetKeys, k)
+		rawFields = append(rawFields, b)
+	}
+	if len(targetKeys) == 0 {
+		return
+	}
+
+	// Join affected fields so the CJK detector picks one consistent encoding across the file.
+	combined := bytes.Join(rawFields, []byte{'\n'})
+	decoded, _, transcoded := decodeCueText(combined)
+	if !transcoded {
+		return
+	}
+	parts := strings.Split(decoded, "\n")
+	if len(parts) != len(targetKeys) {
+		return
+	}
+	for i, k := range targetKeys {
+		val := strings.TrimSpace(parts[i])
+		if val == "" || strings.ContainsRune(val, '\ufffd') {
+			continue
+		}
+		res.Tags[k] = val
+	}
+}
+
+func looksLikeMisencodedLatin1(s string) bool {
+	if s == "" {
+		return false
+	}
+	hasC1 := false
+	for _, r := range s {
+		if r > 0xFF {
+			return false
+		}
+		if r >= 0x80 && r <= 0x9F {
+			hasC1 = true
+		}
+	}
+	return hasC1
+}
+
 func needsID3v1Fallback(tags map[string]string) bool {
 	for _, k := range []string{"title", "artist", "album", "comment"} {
 		if strings.ContainsRune(tags[k], '\ufffd') {

@@ -338,15 +338,39 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 			"whitelisted", whitelisted,
 			"sticky", stickyHit,
 			"format", song.Suffix,
+			"range", r.Header.Get("Range"),
 		)
-		s.serveDirectFile(w, r, song, user)
+		s.serveDirectFile(w, r, song, user, client)
 		return
 	}
 
 	s.streamWithFFmpeg(w, r, song, user, client, whitelisted, stickyHit, reqFormat, maxBitRate, timeOffset)
 }
 
-func (s *Server) serveDirectFile(w http.ResponseWriter, r *http.Request, song *db.SongRecord, user string) {
+type playbackLogWriter struct {
+	http.ResponseWriter
+	status int
+	bytes  int64
+}
+
+func (lw *playbackLogWriter) WriteHeader(code int) {
+	if lw.status == 0 {
+		lw.status = code
+	}
+	lw.ResponseWriter.WriteHeader(code)
+}
+
+func (lw *playbackLogWriter) Write(p []byte) (int, error) {
+	if lw.status == 0 {
+		lw.status = http.StatusOK
+	}
+	n, err := lw.ResponseWriter.Write(p)
+	lw.bytes += int64(n)
+	return n, err
+}
+
+func (s *Server) serveDirectFile(w http.ResponseWriter, r *http.Request, song *db.SongRecord, user, client string) {
+	start := time.Now()
 	f, err := os.Open(song.SourcePath)
 	if err != nil {
 		slog.Error("playback open media file failed", "user", user, "song_id", song.ID, "source_path", song.SourcePath, "err", err)
@@ -362,10 +386,28 @@ func (s *Server) serveDirectFile(w http.ResponseWriter, r *http.Request, song *d
 		return
 	}
 
-	w.Header().Set("Content-Type", song.ContentType)
-	w.Header().Set("ETag", directFileETag(song, st.Size(), st.ModTime()))
-	w.Header().Set("Cache-Control", "private, no-transform")
-	http.ServeContent(w, r, filepath.Base(song.SourcePath), st.ModTime(), f)
+	lw := &playbackLogWriter{ResponseWriter: w}
+	lw.Header().Set("Content-Type", song.ContentType)
+	lw.Header().Set("ETag", directFileETag(song, st.Size(), st.ModTime()))
+	lw.Header().Set("Cache-Control", "private, no-transform")
+	http.ServeContent(lw, r, filepath.Base(song.SourcePath), st.ModTime(), f)
+
+	status := lw.status
+	if status == 0 {
+		status = http.StatusOK
+	}
+	slog.Info("user playback done",
+		"user", user,
+		"client", client,
+		"remote_addr", r.RemoteAddr,
+		"song_id", song.ID,
+		"mode", "direct",
+		"status", status,
+		"bytes", lw.bytes,
+		"duration_ms", time.Since(start).Milliseconds(),
+		"range", r.Header.Get("Range"),
+		"canceled", r.Context().Err() != nil,
+	)
 }
 
 func (s *Server) streamWithFFmpeg(w http.ResponseWriter, r *http.Request, song *db.SongRecord, user, client string, whitelisted, stickyHit bool, reqFormat string, maxBitRate int, timeOffset float64) {

@@ -52,3 +52,38 @@ func TestApplyID3v1FallbackGBK(t *testing.T) {
 		t.Errorf("expected album=江河水, got %q", res.Tags["album"])
 	}
 }
+
+func TestApplyLatin1CJKFallbackShiftJIS(t *testing.T) {
+	// Raw Shift-JIS bytes mis-tagged as ISO-8859-1 in ID3v2 (no U+FFFD emitted by ffprobe).
+	toLatin1 := func(b []byte) string {
+		rs := make([]rune, len(b))
+		for i, c := range b {
+			rs[i] = rune(c)
+		}
+		return string(rs)
+	}
+
+	res := &ProbeResult{
+		Suffix: "mp3",
+		Tags: map[string]string{
+			"title":  toLatin1([]byte{0x83, 't', 0x83, 'H', 0x83, 0x8b, 0x83, 'X', 0x83, 'X', 0x83, 'g', 0x83, 0x8d, 0x83, 'x', 0x83, 0x8a, 0x81, '['}),
+			"artist": "ZUN",
+			"album":  toLatin1([]byte{0x8f, 'H', 0x91, 0x9a, 0x8b, 0xca}),
+			"genre":  "Café", // Genuine Latin-1 without C1 controls must remain untouched.
+		},
+	}
+	applyLatin1CJKFallback(res)
+
+	if res.Tags["title"] != "フォルスストロベリー" {
+		t.Errorf("expected title=フォルスストロベリー, got %q", res.Tags["title"])
+	}
+	if res.Tags["artist"] != "ZUN" {
+		t.Errorf("expected artist=ZUN, got %q", res.Tags["artist"])
+	}
+	if res.Tags["album"] != "秋霜玉" {
+		t.Errorf("expected album=秋霜玉, got %q", res.Tags["album"])
+	}
+	if res.Tags["genre"] != "Café" {
+		t.Errorf("expected genre=Café untouched, got %q", res.Tags["genre"])
+	}
+}

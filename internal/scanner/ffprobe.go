@@ -150,6 +150,7 @@ func ProbeFile(ctx context.Context, path string) (*ProbeResult, error) {
 	}
 
 	applyID3v1Fallback(path, res)
+	applyLatin1CJKFallback(res)
 	return res, nil
 }
 
