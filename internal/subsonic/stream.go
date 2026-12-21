@@ -139,10 +139,10 @@ func hasPositiveByteRange(r *http.Request) bool {
 }
 
 func (s *Server) policyTranscodeTarget(song db.SongRecord) (format string, bitRate int) {
-	if s.needsLossyCompatTranscode(song.Suffix) && s.cfg.TranscodeMode != config.TranscodeAll {
-		return s.cfg.TranscodeMpcFormat, s.cfg.TranscodeMpcBitRate
+	if s.needsLossyCompatTranscode(song.Suffix) && s.currentCfg().TranscodeMode != config.TranscodeAll {
+		return s.currentCfg().TranscodeMpcFormat, s.currentCfg().TranscodeMpcBitRate
 	}
-	if s.cfg.TranscodeMode == config.TranscodeNone {
+	if s.currentCfg().TranscodeMode == config.TranscodeNone {
 		if needsLosslessDecode(song.Suffix) {
 			return "flac", 0
 		}
@@ -153,7 +153,7 @@ func (s *Server) policyTranscodeTarget(song db.SongRecord) (format string, bitRa
 			return "mp3", song.BitRate
 		}
 	}
-	return s.cfg.TranscodeFormat, s.cfg.TranscodeBitRate
+	return s.currentCfg().TranscodeFormat, s.currentCfg().TranscodeBitRate
 }
 
 func directFileETag(song *db.SongRecord, size int64, mtime time.Time) string {
@@ -206,7 +206,7 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	// Sticky per-(user, client, song_id) session: keeps in-progress or pre-cached tracks
 	// on the same format across Wi-Fi <-> cellular IP switches.
 	stickyHit := false
-	if !explicitClientParams || s.cfg.TranscodeOverride {
+	if !explicitClientParams || s.currentCfg().TranscodeOverride {
 		if sess, ok := s.streamSessions.Get(user, client, song.ID, now); ok {
 			stickyHit = true
 			if sess.direct && directCapable {
@@ -233,7 +233,7 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 						reqFormat = policyFmt
 						maxBitRate = policyBR
 					}
-				} else if s.cfg.TranscodeOverride {
+				} else if s.currentCfg().TranscodeOverride {
 					// Lower-bound override: enforce server policy when client asks for raw/higher tier,
 					// while respecting a client's explicit lossy format and any lower maxBitRate.
 					if policyFmt == "flac" {
@@ -260,8 +260,8 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 			}
 		} else {
 			if isMpc && (!explicitClientParams || reqFormat == "" || reqFormat == "raw") {
-				reqFormat = s.cfg.TranscodeMpcFormat
-				maxBitRate = s.cfg.TranscodeMpcBitRate
+				reqFormat = s.currentCfg().TranscodeMpcFormat
+				maxBitRate = s.currentCfg().TranscodeMpcBitRate
 			} else if (song.IsCueTrack || needsLosslessDecode(song.Suffix)) && !explicitClientParams {
 				if isLosslessSong(*song) {
 					reqFormat = "flac"
@@ -278,14 +278,14 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	if !isLosslessSong(*song) && strings.EqualFold(reqFormat, "flac") {
 		if isMpc {
 			if whitelisted {
-				reqFormat = s.cfg.TranscodeMpcFormat
-				maxBitRate = s.cfg.TranscodeMpcBitRate
+				reqFormat = s.currentCfg().TranscodeMpcFormat
+				maxBitRate = s.currentCfg().TranscodeMpcBitRate
 			} else {
 				reqFormat, maxBitRate = s.policyTranscodeTarget(*song)
 			}
 		} else {
-			reqFormat = s.cfg.TranscodeFormat
-			maxBitRate = s.cfg.TranscodeBitRate
+			reqFormat = s.currentCfg().TranscodeFormat
+			maxBitRate = s.currentCfg().TranscodeBitRate
 		}
 		slog.Info("intercepted lossy-to-flac stream request",
 			"user", user,
@@ -321,7 +321,7 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		(maxBitRate > 0 && (song.BitRate == 0 || maxBitRate < song.BitRate))
 
 	// Record sticky delivery decision on actual GET requests.
-	if r.Method != http.MethodHead && (!explicitClientParams || s.cfg.TranscodeOverride) {
+	if r.Method != http.MethodHead && (!explicitClientParams || s.currentCfg().TranscodeOverride) {
 		s.streamSessions.Put(user, client, song.ID, !needsSliceOrTranscode, reqFormat, maxBitRate, now)
 	}
 
@@ -453,7 +453,7 @@ func (s *Server) streamWithFFmpeg(w http.ResponseWriter, r *http.Request, song *
 	outFormat, codecArgs, contentType := selectStreamProfile(song, reqFormat, maxBitRate)
 	etag := transcodeStreamETag(song, outFormat, maxBitRate)
 
-	useCache := timeOffset == 0 && strings.TrimSpace(s.cfg.TranscodeCacheDir) != "" && s.cfg.TranscodeCacheMaxMB > 0
+	useCache := timeOffset == 0 && strings.TrimSpace(s.currentCfg().TranscodeCacheDir) != "" && s.currentCfg().TranscodeCacheMaxMB > 0
 
 	// HEAD requests only probe headers; if cached file exists, serve exact Content-Length & Accept-Ranges: bytes.
 	if r.Method == http.MethodHead {

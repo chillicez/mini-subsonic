@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.10.0 (2026-12-22)
+
+### 中文
+- **多用户独立管理（从 `config.toml` 完全移除 `[auth]`）**：
+  - `user.db` 新增 `users` 表（`username`、`password`、`created_at`、`updated_at`），并对 `user.db` 设置 `0600` 权限；所有用户数据（收藏、评分、书签、播放统计、歌单、播放队列）按用户名隔离。
+  - 移除 `config.toml` 中的 `[auth]` 以及 `MINI_SUBSONIC_USERNAME` / `MINI_SUBSONIC_PASSWORD` / `-username` / `-password`。
+  - 新增 CLI 子命令 `mini-subsonic user add/list/remove/passwd`（支持无密码用户、`remove` 默认保留历史数据且提供 `-purge` 彻底清理）；依托 SQLite WAL 并发读写，增删改密**立即生效、无需 reload 或重启**。
+  - 支持无用户启动（仅允许扫描生成 `library.db`，所有 Subsonic API 请求统一返回错误码 `40`，添加用户后立即可用）。
+  - *升级提示*：从旧版本升级至 `0.10.0` 后，请执行一次 `mini-subsonic user add <原用户名> [-password <密码>]`（Docker 内加 `-docker`），原有 `user.db` 中的全部用户数据会自动无损接上。
+- **配置收敛到 `/config/config.toml` 与极简 Docker 部署**：
+  - 统一固定目录约定：`<config_dir>/config.toml`、`<data_dir>/{library.db,user.db}`、`<cache_dir>/{covers,transcode,lyrics}`，不再逐项配置文件或子目录路径。
+  - 新增 `-docker` 模式（Dockerfile 默认 `CMD ["serve", "-docker"]`）：严格忽略 `config.toml` 中的 `[storage]`、`server.listen` 与时区字段；移除镜像内占位 `/music` 目录，启动与扫描前强校验 `/music` 已挂载，否则直接报错拒绝启动。
+  - 同一份 `config.toml` 可直接跨 Docker 与裸机（Raw）环境共用；`docker-compose.yml` 的 `environment` 精简至仅保留 `TZ`。
+- **运行时热重载（`mini-subsonic reload`）**：
+  - `serve` 写入 PID 文件并监听 `SIGHUP`；`mini-subsonic reload` 先本地预校验配置，再原子热更新极低风险项（`transcode.*`、`lyrics.*`、`logging.level`），对 `server.listen`、`[storage].*`、`media.*` 变化仅打印 `WARN` 并保留原值。
+- **修复 Lyrica 浮点时间戳解析失败**：
+  - `lyricaTimedLine.StartTime` / `EndTime` 由 `int64` 改为 `float64`，解决 Lyrica 返回 `266.0` 等浮点毫秒值导致 JSON 反序列化失败的问题。
+- **文档全面重写**：
+  - 更新 `README.md` 与 `config/config.example.toml`，补齐 Docker / Raw 全部命令行操作、精简部署方式、`config.toml` 全量参数与热重载对照表。
+
+### English
+- **Multi-User Management in `user.db` (`[auth]` Removed from Config)**:
+  - Added `users` table (`username`, `password`, `created_at`, `updated_at`) to `user.db` with `0600` file permissions; all user state remains isolated per username.
+  - Removed `[auth]` from `config.toml` along with `MINI_SUBSONIC_USERNAME` / `MINI_SUBSONIC_PASSWORD` / `-username` / `-password`.
+  - Added `mini-subsonic user add/list/remove/passwd` CLI commands (supports passwordless users; `remove` preserves user history unless `-purge` is passed). Changes take effect **immediately via SQLite WAL without reload or restart**.
+  - Supports zero-user startup (scan-only mode: `library.db` scanning works normally while Subsonic REST requests return error code `40` until a user is added).
+  - *Upgrade Note*: After upgrading to `0.10.0`, run `mini-subsonic user add <existing_username> [-password <pwd>]` once (add `-docker` inside Docker) to re-enable login with all existing `user.db` history intact.
+- **Unified `/config/config.toml` & Minimal Docker Compose**:
+  - Standardized directory layout: `<config_dir>/config.toml`, `<data_dir>/{library.db,user.db}`, and `<cache_dir>/{covers,transcode,lyrics}`.
+  - Added `-docker` mode (`Dockerfile` default `CMD ["serve", "-docker"]`): strictly ignores `[storage]`, `server.listen`, and timezone fields from `config.toml`, drops the placeholder `/music` directory from the image, and fails fast if `/music` is not mounted.
+  - Same `config.toml` can be shared cleanly between Docker and bare-metal deployments; `docker-compose.yml` `environment` now only needs `TZ`.
+- **Runtime Hot Reload (`mini-subsonic reload`)**:
+  - `serve` writes a PID file and listens for `SIGHUP`; `mini-subsonic reload` validates config locally first and atomically swaps low-risk settings (`transcode.*`, `lyrics.*`, `logging.level`) using `atomic.Pointer`, logging `WARN` and ignoring restart-only fields (`server.listen`, `[storage].*`, `media.*`).
+- **Fix Lyrica Float Timestamp Parsing**:
+  - Changed `lyricaTimedLine.StartTime` / `EndTime` from `int64` to `float64` so values like `266.0` unmarshal cleanly.
+- **Documentation**:
+  - Rewrote `README.md` and `config/config.example.toml` with full Docker/bare-metal CLI commands, minimal compose deployment, and complete parameter/reload reference tables.
+
+---
+
 ## 0.9.4 (2026-12-20)
 
 ### 中文

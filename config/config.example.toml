@@ -1,69 +1,83 @@
+# mini-subsonic configuration file
+# Same config.toml can be shared between Docker and bare-metal deployments.
+# In Docker mode (-docker): [storage], server.listen, and timezone fields are STRICTLY IGNORED
+# and must be configured via docker-compose.yml environment variables instead.
+#
+# Fixed layout inside storage directories:
+#   <config_dir>/config.toml
+#   <data_dir>/library.db, user.db
+#   <cache_dir>/covers, transcode, lyrics
+#
+# Reload support (`mini-subsonic reload`):
+#   - [reloadable]  : applied atomically without restart via SIGHUP
+#   - [restart]     : requires restarting the server (reload logs WARN and keeps current value)
+
 [server]
+# [restart] [Docker ignored] HTTP listen address and port
 listen = "0.0.0.0:34533"
 
-[auth]
-# LAN/VPN personal mode: leave password empty to allow any client handshake with a username,
-# or set a password to enforce standard Subsonic token (t+s) / password (p) verification.
-username = "admin"
-password = ""
+[logging]
+# [reloadable] Log level: "debug" | "info" | "warn" | "error"
+level = "info"
 
-[media]
-# Read-only mount path to media library (supports .nomedia recursive directory exclusion)
-root = "/music"
-read_only = true
-# Periodic auto-scan interval (e.g. "6h", "30m", "0" to disable)
-scan_interval = "6h"
-# Comma-separated lossless formats to check for embedded CUESHEET (empty "" disables embedded CUE).
-# FFmpeg-compatible embedded CUE formats: tak (TAK 2.x), flac, wv (WavPack), ape (Monkey's Audio), tta
-embedded_cue_formats = "tak,flac,wv"
-# Fallback to external .cue ONLY for untagged lossless files without embedded CUE (default false).
-# Lookup order: <stem>.cue -> <filename>.cue, verifying FILE target matches the audio filename.
-read_external_cue = false
-# For lossy files longer than X minutes (e.g. DJ mixes), search for a matching single-FILE multi-track .cue
-# (<stem>.cue -> <filename>.cue) and split tracks instead of indexing one long file (0 disables, default 30).
-lossy_cue_min_minutes = 30
+# Note: User accounts are managed exclusively in user.db via CLI (no reload/restart required):
+#   mini-subsonic user add <username> [-password <pwd>]
+#   mini-subsonic user list
+#   mini-subsonic user passwd <username> [-password <pwd>]
+#   mini-subsonic user remove <username> [-purge]
 
 [storage]
-# Keep SQLite and caches on fast local filesystem for performance & WAL safety
-db_path = "/var/lib/mini-subsonic/data/library.db"
-# Separate SQLite DB for user data (stars, ratings, bookmarks, play stats, playlists, play queue).
-# Leave empty to automatically use user.db alongside db_path.
-user_db_path = "/var/lib/mini-subsonic/data/user.db"
-cover_cache_dir = "/var/lib/mini-subsonic/cache/covers"
-transcode_cache_dir = "/var/lib/mini-subsonic/cache/transcode"
-lyrics_cache_dir = "/var/lib/mini-subsonic/cache/lyrics"
+# [restart] [Docker ignored] All storage paths below are ignored in Docker mode.
+# In Docker mode, mount /config, /data, /cache, /logs and set MINI_SUBSONIC_MEDIA_ROOT in compose.yml.
+root = "/srv/music"
+read_only = true
+config_dir = "/var/lib/mini-subsonic/config"
+data_dir = "/var/lib/mini-subsonic/data"
+cache_dir = "/var/lib/mini-subsonic/cache"
 log_dir = "/var/lib/mini-subsonic/logs"
-log_level = "info"
+
+[media]
+# [restart] Periodic auto-scan interval (e.g. "6h", "30m", "0" to disable)
+scan_interval = "6h"
+# [restart] Comma-separated lossless formats to check for embedded CUESHEET (empty "" disables).
+# Supported formats: tak (TAK 2.x), flac, wv (WavPack), ape (Monkey's Audio), tta
+embedded_cue_formats = "tak,flac,wv"
+# [restart] Fallback to external .cue ONLY for untagged lossless files without embedded CUE (default false).
+# Lookup order: <stem>.cue -> <filename>.cue, verifying FILE target matches the audio filename.
+read_external_cue = false
+# [restart] For lossy files longer than X minutes (e.g. DJ mixes), match single-FILE multi-track .cue
+# and split tracks instead of indexing one long file (0 disables, default 30).
+lossy_cue_min_minutes = 30
 
 [lyrics]
-# Enable online lyrics lookup when local embedded tags, external .lrc, and cache all miss (default false)
+# [reloadable] Enable online lyrics lookup when embedded tags, external .lrc, and cache all miss
 online_enabled = false
-# Online lyrics provider: "lrclib" (default) or "lyrica"
-# Note: when provider = "lyrica", lyrica_base_url MUST be configured or online lyrics lookup is disabled.
+# [reloadable] Online lyrics provider: "lrclib" (default) or "lyrica"
+# When provider = "lyrica", lyrica_base_url MUST be configured or online lyrics lookup is disabled.
 provider = "lrclib"
-# Optional custom LRCLIB base URL (for mirror or reverse proxy)
+# [reloadable] Optional custom LRCLIB base URL (for mirror or reverse proxy)
 lrclib_base_url = "https://lrclib.net"
-# Required when provider = "lyrica" (e.g. "http://127.0.0.1:7860")
+# [reloadable] Required when provider = "lyrica" (e.g. "http://127.0.0.1:7860")
 lyrica_base_url = ""
 
 [transcode]
-# mode: "lossless" (only lossless formats), "all" (all tracks), "none" (direct stream)
+# [reloadable] mode: "lossless" (only lossless formats), "all" (all tracks), "none" (direct stream)
 mode = "lossless"
-# format: preferred target format ("opus" or "mp3", invalid values fall back to "mp3")
+# [reloadable] format: preferred target format ("opus" or "mp3"; invalid values fall back to "mp3")
 format = "opus"
-# bitrate: default target bitrate in kbps (e.g. 128 or 160)
+# [reloadable] bitrate: default target bitrate in kbps (e.g. 128 or 160)
 bitrate = 128
-# whitelist: comma-separated IPs or CIDRs treated as local network (direct play without lossy transcoding)
+# [reloadable] whitelist: comma-separated IPs or CIDRs treated as local network (direct play)
 whitelist = "127.0.0.1, 192.168.1.0/24"
-# override: when true, /rest/stream enforces the lower bound of server policy and client format/bitrate
-# (does NOT affect /rest/download; same-tier lossy format keeps client choice for compatibility)
+# [reloadable] override: /rest/stream only; enforces lower bound of server policy and client format/bitrate
+# (does NOT affect /rest/download; same-tier lossy keeps client format for compatibility)
 override = false
-# lossy_min_bitrate: minimum source bitrate (kbps) required before allowing lossy-to-lossy re-encoding
-# under mode="all" or explicit client transcode requests (0 disables threshold; .mpc is always transcoded)
+# [reloadable] lossy_min_bitrate: minimum source bitrate (kbps) before allowing lossy-to-lossy re-encoding
+# under mode="all" or explicit client transcode requests (0 disables; .mpc compat mode is exempt)
 lossy_min_bitrate = 256
-# mpc_format / mpc_bitrate: compatibility transcode target for Musepack (.mpc) on LAN / mode!="all"
+# [reloadable] mpc_format / mpc_bitrate: compatibility target for Musepack (.mpc) on LAN / mode!="all"
 # mpc_format supports "opus" (default), "mp3", or "mpc" (direct stream without transcoding)
 mpc_format = "opus"
 mpc_bitrate = 192
-# cache_max_mb: max size of transcode/CUE slice cache in MB with automatic LRU eviction (0 disables caching)
+# [reloadable] cache_max_mb: max size of transcode/CUE slice cache in MB with LRU eviction (0 disables)
 cache_max_mb = 1024

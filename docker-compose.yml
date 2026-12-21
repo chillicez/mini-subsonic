@@ -5,56 +5,19 @@ services:
       dockerfile: Dockerfile
     image: mini-subsonic:latest
     container_name: mini-subsonic
-    # 以非 root 用户运行（部署前请确保宿主机 ./data、./cache、./logs 目录对 1000:100 有读写权限，如 chown -R 1000:100 ./data ./cache ./logs）
+    # Run as non-root user (ensure host ./data, ./cache, ./logs are writable by 1000:100)
     user: "1000:100"
     restart: unless-stopped
     ports:
       - "34533:34533"
     volumes:
-      # 媒体库只读挂载（按需修改冒号前的宿主机路径）
+      # Media library (REQUIRED read-only mount; server refuses to start if /music is missing)
       - /path/to/your/music:/music:ro
-      # SQLite 数据库、缓存与日志持久化目录
+      # Fixed container layout: /config/config.toml, /data/*.db, /cache/{covers,transcode,lyrics}, /logs
+      - ./config:/config:ro
       - ./data:/data
       - ./cache:/cache
       - ./logs:/logs
     environment:
+      # Docker mode ignores [storage], server.listen, and timezone in config.toml.
       TZ: Asia/Shanghai
-      MINI_SUBSONIC_LISTEN: 0.0.0.0:34533
-      # 媒体库、存储与日志路径（容器内路径）
-      MINI_SUBSONIC_MEDIA_ROOT: /music
-      # 自动周期扫描间隔（默认 6h，设为 0 关闭；同时支持客户端调用 startScan 手动触发）
-      MINI_SUBSONIC_SCAN_INTERVAL: 6h
-      # 启用内嵌 CUE（CUESHEET）解析的无损格式（逗号分隔；留空 "" 则不检查内嵌 CUE）
-      # FFmpeg 兼容性较好的内嵌 CUE 格式：tak (TAK 2.x), flac, wv (WavPack), ape (Monkey's Audio), tta
-      MINI_SUBSONIC_EMBEDDED_CUE_FORMATS: "tak,flac,wv"
-      # 是否允许在无损文件既无内嵌 CUE 又无标签时，按 <去扩展名>.cue -> <含扩展名>.cue 顺序匹配外部 CUE（默认 false）
-      MINI_SUBSONIC_READ_EXTERNAL_CUE: "false"
-      # 时长大于 X 分钟的有损文件自动匹配同目录多曲目 CUE 拆轨（0 为关闭，默认 30）
-      MINI_SUBSONIC_LOSSY_CUE_MIN_MINUTES: 30
-      MINI_SUBSONIC_DB_PATH: /data/library.db
-      # 独立用户数据库路径（收藏/评分/书签/播放统计/歌单/播放队列；留空默认同目录 user.db）
-      MINI_SUBSONIC_USER_DB_PATH: /data/user.db
-      MINI_SUBSONIC_COVER_CACHE_DIR: /cache/covers
-      MINI_SUBSONIC_TRANSCODE_CACHE_DIR: /cache/transcode
-      # 转码/CUE 切片缓存容量上限（MB，默认 1024MB；支持客户端任意拖动进度条 Range 206，0 为关闭缓存改走实时管道）
-      MINI_SUBSONIC_TRANSCODE_CACHE_MAX_MB: 1024
-      # 歌词缓存目录（按歌曲指纹缓存在线获取的 .lrc 歌词）
-      MINI_SUBSONIC_LYRICS_CACHE_DIR: /cache/lyrics
-      # 是否开启在线歌词检索（默认 false；仅在本地内嵌/外置 .lrc 均缺失时触发）
-      MINI_SUBSONIC_ONLINE_LYRICS_ENABLED: "false"
-      # 在线歌词源：lrclib（默认）| lyrica（选择 lyrica 时必须配置 MINI_SUBSONIC_LYRICA_BASE_URL，否则在线歌词不生效）
-      MINI_SUBSONIC_ONLINE_LYRICS_PROVIDER: lrclib
-      MINI_SUBSONIC_LYRICA_BASE_URL: ""
-      MINI_SUBSONIC_LOG_DIR: /logs
-      MINI_SUBSONIC_LOG_LEVEL: info
-      # 认证配置（LAN/VPN 自用模式留空密码即可；设置密码后启用标准 Subsonic token/password 校验）
-      MINI_SUBSONIC_USERNAME: admin
-      MINI_SUBSONIC_PASSWORD: ""
-      # 转码策略：lossless（仅无损转码）| all（全部转码）| none（不转码）
-      MINI_SUBSONIC_TRANSCODE_MODE: lossless
-      # 首选目标格式：opus（默认）| mp3（未知值自动回退 mp3）
-      MINI_SUBSONIC_TRANSCODE_FORMAT: opus
-      # 默认目标码率（kbps）：如 128 或 160
-      MINI_SUBSONIC_TRANSCODE_BITRATE: 128
-      # 不转码白名单（逗号分隔 IP 或 CIDR 网段，视为本地网络直接传输）
-      MINI_SUBSONIC_TRANSCODE_WHITELIST: "127.0.0.1, 192.168.1.0/24"

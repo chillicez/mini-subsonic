@@ -73,12 +73,21 @@ func (w *dailyFileWriter) CurrentPath() string {
 	return filepath.Join(w.dir, fmt.Sprintf("mini-subsonic-%s.log", w.curDate))
 }
 
+var levelVar slog.LevelVar
+
+// SetLevel updates the active log level dynamically at runtime.
+func SetLevel(levelStr string) slog.Level {
+	lvl := parseLevel(levelStr)
+	levelVar.Set(lvl)
+	return lvl
+}
+
 // Init configures the global slog default logger writing structured text logs to both
 // stdout and a daily log file inside logDir (if logDir is non-empty).
 // Returns a cleanup function to close the log file and the active log file path.
 func Init(logDir, levelStr string) (cleanup func(), logFilePath string, err error) {
-	level := parseLevel(levelStr)
-	opts := &slog.HandlerOptions{Level: level}
+	SetLevel(levelStr)
+	opts := &slog.HandlerOptions{Level: &levelVar}
 
 	var writer io.Writer = os.Stdout
 	var fw *dailyFileWriter

@@ -393,7 +393,7 @@ func songLyricsCacheKey(song *db.SongRecord) string {
 }
 
 func (s *Server) lyricsCachePaths(song *db.SongRecord) (lrcPath, missPath, key string) {
-	dir := strings.TrimSpace(s.cfg.LyricsCacheDir)
+	dir := strings.TrimSpace(s.currentCfg().LyricsCacheDir)
 	if dir == "" || song == nil {
 		return "", "", ""
 	}
@@ -441,7 +441,8 @@ func isSyncedLRC(text string) bool {
 // shouldRefreshCachedLyrics reports whether a cached lyrics file has exceeded its refresh TTL
 // (7 days for plain text, 90 days for synced LRC) while online lyrics lookup is enabled.
 func (s *Server) shouldRefreshCachedLyrics(text string, modTime time.Time) bool {
-	if !s.cfg.OnlineLyricsEnabled || s.lyricsProvider == nil || text == "" {
+	rt := s.runtime()
+	if !rt.cfg.OnlineLyricsEnabled || rt.lyricsProvider == nil || text == "" {
 		return false
 	}
 	if isSyncedLRC(text) {
@@ -655,7 +656,8 @@ func writeFileAtomic(path string, data []byte) error {
 // fetchOnlineLyrics fetches lyrics via configured provider with singleflight deduplication,
 // fingerprint disk caching, negative (.miss) caching, 7-day plain-to-synced / 90-day synced refresh checks, and bounded timeout.
 func (s *Server) fetchOnlineLyrics(ctx context.Context, song *db.SongRecord) string {
-	if !s.cfg.OnlineLyricsEnabled || s.lyricsProvider == nil || song == nil {
+	rt := s.runtime()
+	if !rt.cfg.OnlineLyricsEnabled || rt.lyricsProvider == nil || song == nil {
 		return ""
 	}
 	lrcPath, missPath, key := s.lyricsCachePaths(song)
@@ -681,17 +683,18 @@ func (s *Server) fetchOnlineLyrics(ctx context.Context, song *db.SongRecord) str
 			return ""
 		}
 
-		timeout := s.lyricsProvider.TotalTimeout()
+		provider := rt.lyricsProvider
+		timeout := provider.TotalTimeout()
 		if timeout <= 0 {
 			timeout = onlineLyricsTotalTimeout
 		}
 		fetchCtx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 
-		lyrics, defMiss, err := s.lyricsProvider.Fetch(fetchCtx, song)
+		lyrics, defMiss, err := provider.Fetch(fetchCtx, song)
 		if err != nil {
 			slog.Warn("online lyrics fetch failed",
-				"provider", s.lyricsProvider.Name(),
+				"provider", provider.Name(),
 				"song_id", song.ID,
 				"title", song.Title,
 				"artist", song.Artist,
@@ -713,7 +716,7 @@ func (s *Server) fetchOnlineLyrics(ctx context.Context, song *db.SongRecord) str
 							}
 						}
 						slog.Info("online synced lyrics cache upgraded",
-							"provider", s.lyricsProvider.Name(),
+							"provider", provider.Name(),
 							"song_id", song.ID,
 							"title", song.Title,
 							"artist", song.Artist,
@@ -728,7 +731,7 @@ func (s *Server) fetchOnlineLyrics(ctx context.Context, song *db.SongRecord) str
 						_ = os.Chtimes(lrcPath, now, now)
 					}
 					slog.Info("online synced lyrics refresh kept existing cache",
-						"provider", s.lyricsProvider.Name(),
+						"provider", provider.Name(),
 						"song_id", song.ID,
 						"title", song.Title,
 						"artist", song.Artist,
@@ -743,7 +746,7 @@ func (s *Server) fetchOnlineLyrics(ctx context.Context, song *db.SongRecord) str
 					_ = os.Chtimes(lrcPath, now, now)
 				}
 				slog.Info("online synced lyrics refresh found no synced replacement; keeping existing cache",
-					"provider", s.lyricsProvider.Name(),
+					"provider", provider.Name(),
 					"song_id", song.ID,
 					"title", song.Title,
 					"artist", song.Artist,
@@ -763,7 +766,7 @@ func (s *Server) fetchOnlineLyrics(ctx context.Context, song *db.SongRecord) str
 						}
 					}
 					slog.Info("online lyrics upgraded from plain to synced",
-						"provider", s.lyricsProvider.Name(),
+						"provider", provider.Name(),
 						"song_id", song.ID,
 						"title", song.Title,
 						"artist", song.Artist,
@@ -777,7 +780,7 @@ func (s *Server) fetchOnlineLyrics(ctx context.Context, song *db.SongRecord) str
 					_ = os.Chtimes(lrcPath, now, now)
 				}
 				slog.Info("online synced lyrics skipped due to low similarity with cached plain lyrics",
-					"provider", s.lyricsProvider.Name(),
+					"provider", provider.Name(),
 					"song_id", song.ID,
 					"title", song.Title,
 					"artist", song.Artist,
@@ -791,7 +794,7 @@ func (s *Server) fetchOnlineLyrics(ctx context.Context, song *db.SongRecord) str
 				_ = os.Chtimes(lrcPath, now, now)
 			}
 			slog.Info("online lyrics plain refresh found no synced upgrade; keeping cached plain lyrics",
-				"provider", s.lyricsProvider.Name(),
+				"provider", provider.Name(),
 				"song_id", song.ID,
 				"title", song.Title,
 				"artist", song.Artist,
@@ -809,7 +812,7 @@ func (s *Server) fetchOnlineLyrics(ctx context.Context, song *db.SongRecord) str
 				}
 			}
 			slog.Info("online lyrics fetched and cached",
-				"provider", s.lyricsProvider.Name(),
+				"provider", provider.Name(),
 				"song_id", song.ID,
 				"title", song.Title,
 				"artist", song.Artist,
@@ -820,7 +823,7 @@ func (s *Server) fetchOnlineLyrics(ctx context.Context, song *db.SongRecord) str
 		if defMiss && missPath != "" {
 			_ = writeFileAtomic(missPath, []byte("miss\n"))
 			slog.Info("online lyrics not found (neg-cached)",
-				"provider", s.lyricsProvider.Name(),
+				"provider", provider.Name(),
 				"song_id", song.ID,
 				"title", song.Title,
 				"artist", song.Artist,
@@ -874,9 +877,9 @@ type lyricaProvider struct {
 }
 
 type lyricaTimedLine struct {
-	Text      string `json:"text"`
-	StartTime int64  `json:"start_time"`
-	EndTime   int64  `json:"end_time"`
+	Text      string  `json:"text"`
+	StartTime float64 `json:"start_time"`
+	EndTime   float64 `json:"end_time"`
 }
 
 type lyricaResponse struct {
@@ -976,7 +979,7 @@ func (p *lyricaProvider) query(ctx context.Context, artist, title string) (strin
 	if len(lr.Data.TimedLyrics) > 0 {
 		var sb strings.Builder
 		for _, line := range lr.Data.TimedLyrics {
-			ms := line.StartTime
+			ms := int64(math.Round(line.StartTime))
 			if ms < 0 {
 				ms = 0
 			}

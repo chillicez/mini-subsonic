@@ -12,12 +12,20 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"mini-subsonic/internal/config"
 	"mini-subsonic/internal/db"
+	"mini-subsonic/internal/logger"
 	"mini-subsonic/internal/scanner"
 )
+
+type runtimeConfig struct {
+	cfg            config.Config
+	whitelist      *config.IPWhitelist
+	lyricsProvider LyricsProvider
+}
 
 type coverCall struct {
 	done chan struct{}
@@ -25,20 +33,93 @@ type coverCall struct {
 }
 
 type Server struct {
-	cfg              config.Config
+	rt               atomic.Pointer[runtimeConfig]
 	store            *db.Store
 	scanMgr          *scanner.Manager
-	whitelist        *config.IPWhitelist
 	streamSessions   *streamSessionTracker
 	lyricsFlight     lyricsFlightGroup
 	transcodeFlight  transcodeFlightGroup
 	transcodePruneMu sync.Mutex
 	cuePrefetcher    *cuePrefetcher
-	lyricsProvider   LyricsProvider
 	mux              *http.ServeMux
 
 	coverMu      sync.Mutex
 	coverFlights map[string]*coverCall
+}
+
+func (s *Server) runtime() *runtimeConfig {
+	return s.rt.Load()
+}
+
+func (s *Server) currentCfg() config.Config {
+	return s.rt.Load().cfg
+}
+
+// Reload atomically updates only ultra-low-risk runtime settings (transcode, lyrics, log_level).
+// Changes to listen address, [storage] paths, or [media] scan parameters are logged as WARN and ignored.
+func (s *Server) Reload(next config.Config) {
+	config.NormalizeTranscode(&next)
+	old := s.rt.Load()
+	merged := old.cfg
+
+	warnRestart := func(field string, oldVal, newVal any) {
+		if oldVal != newVal {
+			slog.Warn("config change ignored on reload (restart required)", "field", field, "current", oldVal, "requested", newVal)
+		}
+	}
+	warnRestart("server.listen", old.cfg.Listen, next.Listen)
+	warnRestart("storage.root", old.cfg.MediaRoot, next.MediaRoot)
+	warnRestart("storage.read_only", old.cfg.ReadOnly, next.ReadOnly)
+	warnRestart("storage.db_path", old.cfg.DBPath, next.DBPath)
+	warnRestart("storage.user_db_path", old.cfg.UserDBPath, next.UserDBPath)
+	warnRestart("storage.cover_cache_dir", old.cfg.CoverCacheDir, next.CoverCacheDir)
+	warnRestart("storage.transcode_cache_dir", old.cfg.TranscodeCacheDir, next.TranscodeCacheDir)
+	warnRestart("storage.lyrics_cache_dir", old.cfg.LyricsCacheDir, next.LyricsCacheDir)
+	warnRestart("storage.log_dir", old.cfg.LogDir, next.LogDir)
+	warnRestart("media.scan_interval", old.cfg.ScanInterval, next.ScanInterval)
+	warnRestart("media.embedded_cue_formats", old.cfg.EmbeddedCueFormats, next.EmbeddedCueFormats)
+	warnRestart("media.read_external_cue", old.cfg.ReadExternalCue, next.ReadExternalCue)
+	warnRestart("media.lossy_cue_min_minutes", old.cfg.LossyCueMinMinutes, next.LossyCueMinMinutes)
+
+	merged.LogLevel = next.LogLevel
+	merged.TranscodeMode = next.TranscodeMode
+	merged.TranscodeFormat = next.TranscodeFormat
+	merged.TranscodeBitRate = next.TranscodeBitRate
+	merged.TranscodeWhitelist = next.TranscodeWhitelist
+	merged.TranscodeOverride = next.TranscodeOverride
+	merged.TranscodeLossyMinBitRate = next.TranscodeLossyMinBitRate
+	merged.TranscodeMpcFormat = next.TranscodeMpcFormat
+	merged.TranscodeMpcBitRate = next.TranscodeMpcBitRate
+	merged.TranscodeCacheMaxMB = next.TranscodeCacheMaxMB
+	merged.OnlineLyricsEnabled = next.OnlineLyricsEnabled
+	merged.OnlineLyricsProvider = next.OnlineLyricsProvider
+	merged.LRCLIBBaseURL = next.LRCLIBBaseURL
+	merged.LyricaBaseURL = next.LyricaBaseURL
+
+	s.rt.Store(&runtimeConfig{
+		cfg:            merged,
+		whitelist:      config.ParseIPWhitelist(merged.TranscodeWhitelist),
+		lyricsProvider: newLyricsProvider(merged.OnlineLyricsProvider, merged.LRCLIBBaseURL, merged.LyricaBaseURL),
+	})
+	logger.SetLevel(merged.LogLevel)
+
+	if merged.TranscodeCacheMaxMB > 0 && (old.cfg.TranscodeCacheMaxMB == 0 || merged.TranscodeCacheMaxMB < old.cfg.TranscodeCacheMaxMB) {
+		go s.pruneTranscodeCache()
+	}
+
+	slog.Info("runtime config reloaded",
+		"log_level", merged.LogLevel,
+		"transcode_mode", merged.TranscodeMode,
+		"transcode_format", merged.TranscodeFormat,
+		"transcode_bitrate_kbps", merged.TranscodeBitRate,
+		"transcode_override", merged.TranscodeOverride,
+		"transcode_lossy_min_bitrate", merged.TranscodeLossyMinBitRate,
+		"transcode_mpc_format", merged.TranscodeMpcFormat,
+		"transcode_mpc_bitrate_kbps", merged.TranscodeMpcBitRate,
+		"transcode_cache_max_mb", merged.TranscodeCacheMaxMB,
+		"online_lyrics_enabled", merged.OnlineLyricsEnabled,
+		"online_lyrics_provider", merged.OnlineLyricsProvider,
+	)
 }
 
 func NewServer(cfg config.Config, store *db.Store, scanMgr *scanner.Manager) (*Server, error) {
@@ -58,16 +139,18 @@ func NewServer(cfg config.Config, store *db.Store, scanMgr *scanner.Manager) (*S
 	}
 
 	s := &Server{
-		cfg:            cfg,
 		store:          store,
 		scanMgr:        scanMgr,
-		whitelist:      config.ParseIPWhitelist(cfg.TranscodeWhitelist),
 		streamSessions: newStreamSessionTracker(),
 		cuePrefetcher:  newCuePrefetcher(cuePrefetchDebounceDelay),
-		lyricsProvider: newLyricsProvider(cfg.OnlineLyricsProvider, cfg.LRCLIBBaseURL, cfg.LyricaBaseURL),
 		mux:            http.NewServeMux(),
 		coverFlights:   make(map[string]*coverCall),
 	}
+	s.rt.Store(&runtimeConfig{
+		cfg:            cfg,
+		whitelist:      config.ParseIPWhitelist(cfg.TranscodeWhitelist),
+		lyricsProvider: newLyricsProvider(cfg.OnlineLyricsProvider, cfg.LRCLIBBaseURL, cfg.LyricaBaseURL),
+	})
 	s.registerRoutes()
 	return s, nil
 }
@@ -164,28 +247,37 @@ func (s *Server) withAuth(next http.HandlerFunc) http.HandlerFunc {
 		v := strings.TrimSpace(r.FormValue("v"))
 		c := strings.TrimSpace(r.FormValue("c"))
 
-		// With a password configured, enforce standard Subsonic auth (u, v, c + t/s or p).
-		// In LAN/VPN mode (empty password) only the username parameter is required.
-		if s.cfg.Password != "" {
-			if u == "" || v == "" || c == "" {
+		// Look up user in user.db on every request (WAL concurrent reads, zero reload needed).
+		if u == "" {
+			slog.Warn("user auth failed", "client", c, "remote_addr", r.RemoteAddr, "reason", "missing parameter u")
+			s.writeResponse(w, r, errResponse(10, "Required parameter 'u' is missing"))
+			return
+		}
+		userRec, err := s.store.GetUser(u)
+		if err != nil {
+			slog.Error("user auth db lookup failed", "user", u, "err", err)
+			s.writeResponse(w, r, errResponse(0, "Authentication error"))
+			return
+		}
+		if userRec == nil {
+			if count, cerr := s.store.CountUsers(); cerr == nil && count == 0 {
+				slog.Warn("user auth rejected (no users configured)", "user", u, "client", c, "remote_addr", r.RemoteAddr)
+				s.writeResponse(w, r, errResponse(40, "No users configured; run 'mini-subsonic user add <name>'"))
+				return
+			}
+			slog.Warn("user auth failed", "user", u, "client", c, "remote_addr", r.RemoteAddr, "reason", "wrong username or password")
+			s.writeResponse(w, r, errResponse(40, "Wrong username or password"))
+			return
+		}
+		if userRec.Password != "" {
+			if v == "" || c == "" {
 				slog.Warn("user auth failed", "user", u, "client", c, "remote_addr", r.RemoteAddr, "reason", "missing required params (u, v, c)")
 				s.writeResponse(w, r, errResponse(10, "Required parameter is missing (u, v, c)"))
 				return
 			}
-			if s.cfg.Username != "" && u != s.cfg.Username {
+			if !verifySubsonicAuth(r, userRec.Password) {
 				slog.Warn("user auth failed", "user", u, "client", c, "remote_addr", r.RemoteAddr, "reason", "wrong username or password")
 				s.writeResponse(w, r, errResponse(40, "Wrong username or password"))
-				return
-			}
-			if !verifySubsonicAuth(r, s.cfg.Password) {
-				slog.Warn("user auth failed", "user", u, "client", c, "remote_addr", r.RemoteAddr, "reason", "wrong username or password")
-				s.writeResponse(w, r, errResponse(40, "Wrong username or password"))
-				return
-			}
-		} else {
-			if u == "" {
-				slog.Warn("user auth failed", "client", c, "remote_addr", r.RemoteAddr, "reason", "missing parameter u")
-				s.writeResponse(w, r, errResponse(10, "Required parameter 'u' is missing"))
 				return
 			}
 		}
@@ -249,10 +341,11 @@ func (s *Server) clientIP(r *http.Request) string {
 }
 
 func (s *Server) isWhitelisted(r *http.Request) bool {
-	if s.whitelist == nil || s.whitelist.Empty() {
+	wl := s.runtime().whitelist
+	if wl == nil || wl.Empty() {
 		return false
 	}
-	return s.whitelist.ContainsIP(s.clientIP(r))
+	return wl.ContainsIP(s.clientIP(r))
 }
 
 func secureEqual(a, b string) bool {

@@ -19,11 +19,12 @@ const (
 )
 
 type Config struct {
-	Listen               string
-	Username             string
-	Password             string
-	MediaRoot            string
+	Listen                   string
+	MediaRoot                string
 	ReadOnly             bool
+	ConfigDir            string
+	DataDir              string
+	CacheDir             string
 	ScanInterval         string
 	EmbeddedCueFormats   string
 	ReadExternalCue      bool
@@ -54,17 +55,18 @@ func Default() Config {
 	home, _ := os.UserHomeDir()
 	base := filepath.Join(home, "mini-subsonic")
 	return Config{
-		Listen:               "0.0.0.0:34533",
-		Username:             "admin",
-		Password:             "",
-		MediaRoot:            "/music",
+		Listen:                   "0.0.0.0:34533",
+		MediaRoot:                "/music",
 		ReadOnly:             true,
+		ConfigDir:            filepath.Join(base, "config"),
+		DataDir:              filepath.Join(base, "data"),
+		CacheDir:             filepath.Join(base, "cache"),
 		ScanInterval:         "6h",
 		EmbeddedCueFormats:   "tak,flac,wv",
 		ReadExternalCue:      false,
 		LossyCueMinMinutes:   30,
 		DBPath:               filepath.Join(base, "data", "library.db"),
-		UserDBPath:           "",
+		UserDBPath:           filepath.Join(base, "data", "user.db"),
 		CoverCacheDir:        filepath.Join(base, "cache", "covers"),
 		TranscodeCacheDir:    filepath.Join(base, "cache", "transcode"),
 		LyricsCacheDir:       filepath.Join(base, "cache", "lyrics"),
@@ -88,7 +90,32 @@ func Default() Config {
 // Load reads a simple section-based TOML config file if it exists, overlaying Default(),
 // then applies MINI_SUBSONIC_* environment variable overrides.
 func Load(path string) (Config, error) {
+	return LoadWithOptions(path, false)
+}
+
+// LoadWithOptions loads configuration from TOML + environment variables.
+// When dockerMode is true, TOML [storage], server.listen, media.root, media.read_only,
+// and timezone fields are strictly ignored, and MediaRoot has NO default (must be supplied
+// via MINI_SUBSONIC_MEDIA_ROOT or CLI flag).
+func LoadWithOptions(path string, dockerMode bool) (Config, error) {
 	cfg := Default()
+	if dockerMode {
+		cfg.Listen = "0.0.0.0:34533"
+		cfg.MediaRoot = "/music" // Checked at startup: must be mounted as an existing directory.
+		cfg.ReadOnly = true
+		cfg.ConfigDir = "/config"
+		cfg.DataDir = "/data"
+		cfg.CacheDir = "/cache"
+		cfg.LogDir = "/logs"
+	}
+
+	storageRootSet := false
+	storageReadOnlySet := false
+	explicitDB := false
+	explicitUserDB := false
+	explicitCover := false
+	explicitTx := false
+	explicitLyrics := false
 	if path != "" {
 		f, err := os.Open(path)
 		if err != nil {
@@ -119,23 +146,35 @@ func Load(path string) (Config, error) {
 				}
 				val = strings.Trim(val, `"'`)
 
-				switch section + "." + key {
+				fullKey := section + "." + key
+				// In Docker mode, strictly ignore storage paths, listen port, and timezone from config.toml.
+				if dockerMode && (section == "storage" || fullKey == "server.listen" || fullKey == "media.root" || fullKey == "media.read_only" || key == "tz" || key == "timezone") {
+					continue
+				}
+
+				switch fullKey {
 				case "server.listen":
 					if val != "" {
 						cfg.Listen = val
 					}
-				case "auth.username":
+				case "storage.root":
 					if val != "" {
-						cfg.Username = val
+						cfg.MediaRoot = val
+						storageRootSet = true
 					}
-				case "auth.password":
-					cfg.Password = val
+				case "storage.read_only":
+					cfg.ReadOnly = parseBool(val)
+					storageReadOnlySet = true
 				case "media.root":
-					if val != "" {
+					// Legacy fallback for older config.toml files when storage.root is not set.
+					if !storageRootSet && val != "" {
 						cfg.MediaRoot = val
 					}
 				case "media.read_only":
-					cfg.ReadOnly = strings.EqualFold(val, "true")
+					// Legacy fallback for older config.toml files when storage.read_only is not set.
+					if !storageReadOnlySet {
+						cfg.ReadOnly = parseBool(val)
+					}
 				case "media.scan_interval":
 					if val != "" {
 						cfg.ScanInterval = val
@@ -148,25 +187,42 @@ func Load(path string) (Config, error) {
 					if n, err := strconv.Atoi(val); err == nil && n >= 0 {
 						cfg.LossyCueMinMinutes = n
 					}
+				case "storage.config_dir":
+					if val != "" {
+						cfg.ConfigDir = val
+					}
+				case "storage.data_dir":
+					if val != "" {
+						cfg.DataDir = val
+					}
+				case "storage.cache_dir":
+					if val != "" {
+						cfg.CacheDir = val
+					}
 				case "storage.db_path":
 					if val != "" {
 						cfg.DBPath = val
+						explicitDB = true
 					}
 				case "storage.user_db_path":
 					if val != "" {
 						cfg.UserDBPath = val
+						explicitUserDB = true
 					}
 				case "storage.cover_cache_dir":
 					if val != "" {
 						cfg.CoverCacheDir = val
+						explicitCover = true
 					}
 				case "storage.transcode_cache_dir":
 					if val != "" {
 						cfg.TranscodeCacheDir = val
+						explicitTx = true
 					}
 				case "storage.lyrics_cache_dir":
 					if val != "" {
 						cfg.LyricsCacheDir = val
+						explicitLyrics = true
 					}
 				case "lyrics.online_enabled":
 					cfg.OnlineLyricsEnabled = parseBool(val)
@@ -184,7 +240,7 @@ func Load(path string) (Config, error) {
 					if val != "" {
 						cfg.LogDir = val
 					}
-				case "storage.log_level":
+				case "storage.log_level", "logging.level", "server.log_level":
 					if val != "" {
 						cfg.LogLevel = val
 					}
@@ -229,6 +285,21 @@ func Load(path string) (Config, error) {
 	}
 
 	applyEnv(&cfg)
+	if !explicitDB && strings.TrimSpace(os.Getenv("MINI_SUBSONIC_DB_PATH")) == "" && cfg.DataDir != "" {
+		cfg.DBPath = filepath.Join(cfg.DataDir, "library.db")
+	}
+	if !explicitUserDB && strings.TrimSpace(os.Getenv("MINI_SUBSONIC_USER_DB_PATH")) == "" && cfg.DataDir != "" {
+		cfg.UserDBPath = filepath.Join(cfg.DataDir, "user.db")
+	}
+	if !explicitCover && strings.TrimSpace(os.Getenv("MINI_SUBSONIC_COVER_CACHE_DIR")) == "" && cfg.CacheDir != "" {
+		cfg.CoverCacheDir = filepath.Join(cfg.CacheDir, "covers")
+	}
+	if !explicitTx && strings.TrimSpace(os.Getenv("MINI_SUBSONIC_TRANSCODE_CACHE_DIR")) == "" && cfg.CacheDir != "" {
+		cfg.TranscodeCacheDir = filepath.Join(cfg.CacheDir, "transcode")
+	}
+	if !explicitLyrics && strings.TrimSpace(os.Getenv("MINI_SUBSONIC_LYRICS_CACHE_DIR")) == "" && cfg.CacheDir != "" {
+		cfg.LyricsCacheDir = filepath.Join(cfg.CacheDir, "lyrics")
+	}
 	NormalizeTranscode(&cfg)
 	return cfg, nil
 }
@@ -237,14 +308,17 @@ func applyEnv(cfg *Config) {
 	if v := strings.TrimSpace(os.Getenv("MINI_SUBSONIC_LISTEN")); v != "" {
 		cfg.Listen = v
 	}
-	if v := strings.TrimSpace(os.Getenv("MINI_SUBSONIC_USERNAME")); v != "" {
-		cfg.Username = v
-	}
-	if v, ok := os.LookupEnv("MINI_SUBSONIC_PASSWORD"); ok {
-		cfg.Password = v
-	}
 	if v := strings.TrimSpace(os.Getenv("MINI_SUBSONIC_MEDIA_ROOT")); v != "" {
 		cfg.MediaRoot = v
+	}
+	if v := strings.TrimSpace(os.Getenv("MINI_SUBSONIC_CONFIG_DIR")); v != "" {
+		cfg.ConfigDir = v
+	}
+	if v := strings.TrimSpace(os.Getenv("MINI_SUBSONIC_DATA_DIR")); v != "" {
+		cfg.DataDir = v
+	}
+	if v := strings.TrimSpace(os.Getenv("MINI_SUBSONIC_CACHE_DIR")); v != "" {
+		cfg.CacheDir = v
 	}
 	if v, ok := os.LookupEnv("MINI_SUBSONIC_SCAN_INTERVAL"); ok {
 		if s := strings.TrimSpace(v); s != "" {

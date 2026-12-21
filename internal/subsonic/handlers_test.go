@@ -51,6 +51,7 @@ func setupTestServer(t *testing.T) *Server {
 	cfg.CoverCacheDir = filepath.Join(tmp, "covers")
 	cfg.TranscodeCacheDir = filepath.Join(tmp, "transcode")
 	mgr := scanner.NewManager(store, "/music", scanner.ScanOptions{})
+	seedTestUsers(t, store, "admin", "alice", "bob", "blazar", "u", "user")
 	srv, err := NewServer(cfg, store, mgr)
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
@@ -168,6 +169,7 @@ func TestLyricsLookupAndParsing(t *testing.T) {
 	cfg := config.Default()
 	cfg.CoverCacheDir = filepath.Join(tmp, "covers")
 	cfg.TranscodeCacheDir = filepath.Join(tmp, "transcode")
+	seedTestUsers(t, store, "admin", "alice", "bob", "blazar", "u", "user")
 	srv, err := NewServer(cfg, store, scanner.NewManager(store, tmp, scanner.ScanOptions{}))
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
@@ -519,6 +521,7 @@ func TestUserDBSurvivesLibraryRebuildAndPathMove(t *testing.T) {
 		cfg.UserDBPath = userPath
 		cfg.MediaRoot = tmp
 		cfg.CoverCacheDir = filepath.Join(tmp, "covers")
+		seedTestUsers(t, store, "admin", "alice", "bob", "blazar", "u", "user")
 		srv, err := NewServer(cfg, store, nil)
 		if err != nil {
 			t.Fatalf("NewServer: %v", err)
@@ -649,6 +652,7 @@ func TestPlaylistsLifecycleAndRebuildSurvival(t *testing.T) {
 		cfg.UserDBPath = userPath
 		cfg.MediaRoot = tmp
 		cfg.CoverCacheDir = filepath.Join(tmp, "covers")
+		seedTestUsers(t, store, "admin", "alice", "bob", "blazar", "u", "user")
 		srv, err := NewServer(cfg, store, nil)
 		if err != nil {
 			t.Fatalf("NewServer: %v", err)
@@ -846,6 +850,7 @@ func TestUIDSelfHealingTagEditAndDisambiguation(t *testing.T) {
 	cfg.UserDBPath = userPath
 	cfg.MediaRoot = "/music"
 	cfg.CoverCacheDir = filepath.Join(tmp, "covers")
+	seedTestUsers(t, store, "admin", "alice", "bob", "blazar", "u", "user")
 	srv, err := NewServer(cfg, store, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -925,6 +930,7 @@ func TestStreamSmoothNetworkSwitch(t *testing.T) {
 	cfg.TranscodeFormat = "opus"
 	cfg.TranscodeBitRate = 128
 	cfg.TranscodeWhitelist = "127.0.0.1"
+	seedTestUsers(t, store, "admin", "alice", "bob", "blazar", "u", "user")
 	srv, err := NewServer(cfg, store, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -1007,6 +1013,7 @@ func TestTranscodeCacheRangeSeekingAndPrune(t *testing.T) {
 	cfg.TranscodeFormat = "opus"
 	cfg.TranscodeBitRate = 128
 	cfg.TranscodeWhitelist = "127.0.0.1"
+	seedTestUsers(t, store, "admin", "alice", "bob", "blazar", "u", "user")
 	srv, err := NewServer(cfg, store, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -1076,11 +1083,11 @@ func TestTranscodeCacheRangeSeekingAndPrune(t *testing.T) {
 func TestCueTracksHaveUniqueVirtualPath(t *testing.T) {
 	srv := setupTestServer(t)
 	c1 := srv.toChild(db.SongRecord{
-		ID: 1, AlbumID: 1, ArtistID: 1, SourcePath: filepath.Join(srv.cfg.MediaRoot, "mix/set.mp3"),
+		ID: 1, AlbumID: 1, ArtistID: 1, SourcePath: filepath.Join(srv.currentCfg().MediaRoot, "mix/set.mp3"),
 		IsCueTrack: true, CueIndex: 1, TrackNo: 1, DurationSec: 200, BitRate: 192, SizeBytes: 80000000, Suffix: "mp3", ContentType: "audio/mpeg",
 	}, "", true)
 	c2 := srv.toChild(db.SongRecord{
-		ID: 2, AlbumID: 1, ArtistID: 1, SourcePath: filepath.Join(srv.cfg.MediaRoot, "mix/set.mp3"),
+		ID: 2, AlbumID: 1, ArtistID: 1, SourcePath: filepath.Join(srv.currentCfg().MediaRoot, "mix/set.mp3"),
 		IsCueTrack: true, CueIndex: 2, TrackNo: 2, DurationSec: 300, BitRate: 192, SizeBytes: 80000000, Suffix: "mp3", ContentType: "audio/mpeg",
 	}, "", true)
 	if c1.Path == c2.Path {
@@ -1109,6 +1116,7 @@ func TestLossyCueRawDoesNotBloatToFlac(t *testing.T) {
 	cfg.TranscodeCacheDir = txDir
 	cfg.TranscodeCacheMaxMB = 64
 	cfg.TranscodeWhitelist = "127.0.0.1"
+	seedTestUsers(t, store, "admin", "alice", "bob", "blazar", "u", "user")
 	srv, err := NewServer(cfg, store, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -1163,6 +1171,7 @@ func TestCueNextTrackPrefetchDebounceAndCancel(t *testing.T) {
 	cfg.TranscodeCacheDir = txDir
 	cfg.TranscodeCacheMaxMB = 64
 	cfg.TranscodeWhitelist = "127.0.0.1"
+	seedTestUsers(t, store, "admin", "alice", "bob", "blazar", "u", "user")
 	srv, err := NewServer(cfg, store, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -1277,6 +1286,7 @@ func TestTranscodeOverrideLowerBoundAndDownloadIsolation(t *testing.T) {
 	cfg.TranscodeBitRate = 128
 	cfg.TranscodeOverride = true
 	cfg.TranscodeWhitelist = "127.0.0.1"
+	seedTestUsers(t, store, "admin", "alice", "bob", "blazar", "u", "user")
 	srv, err := NewServer(cfg, store, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -1317,6 +1327,7 @@ func TestTranscodeOverrideLowerBoundAndDownloadIsolation(t *testing.T) {
 
 	// Case 2: override=false (default) -> client format=raw still wins
 	cfg.TranscodeOverride = false
+	seedTestUsers(t, store, "admin", "alice", "bob", "blazar", "u", "user")
 	srvOff, err := NewServer(cfg, store, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -1368,6 +1379,7 @@ func TestLossyMinBitRateAndMpcCompat(t *testing.T) {
 	cfg.TranscodeMpcFormat = "opus"
 	cfg.TranscodeMpcBitRate = 192
 	cfg.TranscodeWhitelist = "127.0.0.1"
+	seedTestUsers(t, store, "admin", "alice", "bob", "blazar", "u", "user")
 	srv, err := NewServer(cfg, store, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -1407,6 +1419,7 @@ func TestLossyMinBitRateAndMpcCompat(t *testing.T) {
 	// Switching MPC compat format to mp3 @ 256k
 	cfg.TranscodeMpcFormat = "mp3"
 	cfg.TranscodeMpcBitRate = 256
+	seedTestUsers(t, store, "admin", "alice", "bob", "blazar", "u", "user")
 	srvMpcMp3, err := NewServer(cfg, store, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -1428,6 +1441,7 @@ func TestLossyMinBitRateAndMpcCompat(t *testing.T) {
 
 	// Setting mpc_format=mpc serves .mpc directly without transcoding
 	cfg.TranscodeMpcFormat = "mpc"
+	seedTestUsers(t, store, "admin", "alice", "bob", "blazar", "u", "user")
 	srvMpcDirect, err := NewServer(cfg, store, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -1469,6 +1483,7 @@ func TestInterceptLossyToFlacRequest(t *testing.T) {
 	_ = tx.Commit()
 
 	doHead := func(cfg config.Config, songID int64, remoteIP string) *httptest.ResponseRecorder {
+		seedTestUsers(t, store, "admin", "alice", "bob", "blazar", "u", "user")
 		srv, err := NewServer(cfg, store, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -1530,5 +1545,57 @@ func TestInterceptLossyToFlacRequest(t *testing.T) {
 	r5 := doHead(cfg5, lowID, "203.0.113.10")
 	if r5.Code != http.StatusOK || r5.Header().Get("Content-Type") != "audio/mpeg" || !strings.HasPrefix(r5.Header().Get("ETag"), `"raw-`) {
 		t.Fatalf("192k mp3 + flac req should serve direct raw mp3, got code=%d ct=%s etag=%s", r5.Code, r5.Header().Get("Content-Type"), r5.Header().Get("ETag"))
+	}
+}
+
+func TestServerReloadAppliesLowRiskOnly(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := db.Open(filepath.Join(tmp, "library.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	cfg := config.Default()
+	cfg.Listen = "127.0.0.1:34533"
+	cfg.MediaRoot = tmp
+	cfg.DBPath = filepath.Join(tmp, "library.db")
+	cfg.CoverCacheDir = filepath.Join(tmp, "covers")
+	cfg.TranscodeCacheDir = filepath.Join(tmp, "transcode")
+	cfg.TranscodeMode = config.TranscodeLossless
+	cfg.TranscodeFormat = "opus"
+	cfg.TranscodeBitRate = 128
+	cfg.TranscodeWhitelist = "127.0.0.1"
+	cfg.LogLevel = "info"
+
+	seedTestUsers(t, store, "admin", "alice", "bob", "blazar", "u", "user")
+	srv, err := NewServer(cfg, store, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	next := cfg
+	// Attempt to change restart-only fields (must be ignored).
+	next.Listen = "0.0.0.0:9999"
+	next.MediaRoot = "/should-not-change"
+	next.DBPath = "/should-not-change.db"
+	next.ScanInterval = "1h"
+	// Change reloadable fields (must apply).
+	next.TranscodeMode = config.TranscodeAll
+	next.TranscodeFormat = "mp3"
+	next.TranscodeBitRate = 192
+	next.TranscodeOverride = true
+	next.LogLevel = "debug"
+
+	srv.Reload(next)
+	got := srv.currentCfg()
+	if got.Listen != "127.0.0.1:34533" || got.MediaRoot != tmp || got.DBPath != cfg.DBPath || got.ScanInterval != cfg.ScanInterval {
+		t.Fatalf("restart-only fields must not change on reload: got listen=%q root=%q db=%q scan=%q", got.Listen, got.MediaRoot, got.DBPath, got.ScanInterval)
+	}
+	if got.TranscodeMode != config.TranscodeAll || got.TranscodeFormat != "mp3" || got.TranscodeBitRate != 192 || !got.TranscodeOverride {
+		t.Fatalf("transcode fields should reload: got %+v", got)
+	}
+	if got.LogLevel != "debug" {
+		t.Fatalf("log field should reload: got level=%q", got.LogLevel)
 	}
 }

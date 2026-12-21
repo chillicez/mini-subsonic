@@ -99,6 +99,7 @@ func TestOnlineLyricsLRCLIBCacheAndFallback(t *testing.T) {
 	cfg.OnlineLyricsProvider = "lrclib"
 	cfg.LRCLIBBaseURL = mockLRCLIB.URL
 
+	seedTestUsers(t, store, "admin", "alice", "bob", "blazar", "u", "user")
 	srv, err := NewServer(cfg, store, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -231,6 +232,7 @@ func TestDownloadFetchesOnlineLyricsAndCaches(t *testing.T) {
 	cfg.OnlineLyricsProvider = "lrclib"
 	cfg.LRCLIBBaseURL = mockLRCLIB.URL
 
+	seedTestUsers(t, store, "admin", "alice", "bob", "blazar", "u", "user")
 	srv, err := NewServer(cfg, store, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -340,6 +342,7 @@ func TestLyricaProviderTimedPlainMissAndMissingBaseURL(t *testing.T) {
 	cfg.OnlineLyricsProvider = "lyrica"
 	cfg.LyricaBaseURL = mockLyrica.URL
 
+	seedTestUsers(t, store, "admin", "alice", "bob", "blazar", "u", "user")
 	srv, err := NewServer(cfg, store, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -430,6 +433,7 @@ func TestLyricsMissCacheMonthlyExpiryAndPermanentInstrumental(t *testing.T) {
 	cfg.OnlineLyricsProvider = "lyrica"
 	cfg.LyricaBaseURL = mockLyrica.URL
 
+	seedTestUsers(t, store, "admin", "alice", "bob", "blazar", "u", "user")
 	srv, err := NewServer(cfg, store, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -554,6 +558,7 @@ func TestPlainLyricsCache15DayUpgradeWithSimilarityCheck(t *testing.T) {
 	cfg.OnlineLyricsProvider = "lyrica"
 	cfg.LyricaBaseURL = mockLyrica.URL
 
+	seedTestUsers(t, store, "admin", "alice", "bob", "blazar", "u", "user")
 	srv, err := NewServer(cfg, store, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -690,6 +695,7 @@ func TestSyncedLyricsCache90DayRefreshComparison(t *testing.T) {
 	cfg.OnlineLyricsProvider = "lyrica"
 	cfg.LyricaBaseURL = mockLyrica.URL
 
+	seedTestUsers(t, store, "admin", "alice", "bob", "blazar", "u", "user")
 	srv, err := NewServer(cfg, store, nil)
 	if err != nil {
 		t.Fatal(err)

@@ -83,6 +83,13 @@ CREATE INDEX IF NOT EXISTS idx_songs_genre_id     ON songs(genre COLLATE NOCASE,
 `
 
 const userSchemaSQL = `
+CREATE TABLE IF NOT EXISTS users (
+	username   TEXT PRIMARY KEY,
+	password   TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS bookmarks (
 	username    TEXT NOT NULL,
 	song_key    TEXT NOT NULL,
@@ -368,6 +375,9 @@ func OpenWithUserDB(dbPath, userDBPath string) (*Store, error) {
 		userDB.Close()
 		return nil, fmt.Errorf("migrate user schema: %w", err)
 	}
+
+	// Restrict user.db file permissions (contains Subsonic credentials) on POSIX filesystems.
+	_ = os.Chmod(userDBPath, 0o600)
 
 	st := &Store{DB: libDB, UserDB: userDB}
 	st.migrateLegacyUserTables()

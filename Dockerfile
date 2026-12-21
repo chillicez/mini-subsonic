@@ -17,21 +17,26 @@ FROM debian:bookworm-slim
 
 RUN apt-get update     && apt-get install -y --no-install-recommends ffmpeg ca-certificates tzdata     && rm -rf /var/lib/apt/lists/*
 
-RUN mkdir -p /data /cache/covers /cache/transcode /cache/lyrics /logs /music
+# Do NOT pre-create /music so Docker mode fails fast if the user forgets to mount /music:ro.
+RUN mkdir -p /data /cache/covers /cache/transcode /cache/lyrics /logs /config
 
 COPY --from=builder /out/mini-subsonic /usr/local/bin/mini-subsonic
 
-ENV TZ=Asia/Shanghai     MINI_SUBSONIC_LISTEN=0.0.0.0:34533     MINI_SUBSONIC_MEDIA_ROOT=/music     MINI_SUBSONIC_DB_PATH=/data/library.db     MINI_SUBSONIC_COVER_CACHE_DIR=/cache/covers     MINI_SUBSONIC_TRANSCODE_CACHE_DIR=/cache/transcode \
-    MINI_SUBSONIC_TRANSCODE_CACHE_MAX_MB=1024 \
-    MINI_SUBSONIC_LYRICS_CACHE_DIR=/cache/lyrics \
-    MINI_SUBSONIC_ONLINE_LYRICS_ENABLED=false \
-    MINI_SUBSONIC_ONLINE_LYRICS_PROVIDER=lrclib \
-    MINI_SUBSONIC_LYRICA_BASE_URL=""     MINI_SUBSONIC_LOG_DIR=/logs     MINI_SUBSONIC_LOG_LEVEL=info     MINI_SUBSONIC_TRANSCODE_MODE=lossless     MINI_SUBSONIC_TRANSCODE_FORMAT=opus     MINI_SUBSONIC_TRANSCODE_BITRATE=128 \
-    MINI_SUBSONIC_TRANSCODE_WHITELIST=""
+# Fixed container layout:
+#   /music (must be mounted read-only; no empty placeholder dir)
+#   <CONFIG_DIR>/config.toml
+#   <DATA_DIR>/library.db, user.db
+#   <CACHE_DIR>/covers, transcode, lyrics
+ENV TZ=Asia/Shanghai \
+    MINI_SUBSONIC_LISTEN=0.0.0.0:34533 \
+    MINI_SUBSONIC_CONFIG_DIR=/config \
+    MINI_SUBSONIC_DATA_DIR=/data \
+    MINI_SUBSONIC_CACHE_DIR=/cache \
+    MINI_SUBSONIC_LOG_DIR=/logs
 
 EXPOSE 34533
 
-VOLUME ["/data", "/cache", "/logs", "/music"]
+VOLUME ["/data", "/cache", "/logs", "/config"]
 
 ENTRYPOINT ["/usr/local/bin/mini-subsonic"]
-CMD ["serve"]
+CMD ["serve", "-docker"]

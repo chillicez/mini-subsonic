@@ -28,6 +28,7 @@ func TestGetSimilarSongsAndSimilarSongs2(t *testing.T) {
 	cfg.TranscodeCacheDir = filepath.Join(tmp, "transcode")
 	cfg.LyricsCacheDir = filepath.Join(tmp, "lyrics")
 
+	seedTestUsers(t, store, "admin", "alice", "bob", "blazar", "u", "user")
 	srv, err := NewServer(cfg, store, nil)
 	if err != nil {
 		t.Fatal(err)

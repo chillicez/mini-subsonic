@@ -65,7 +65,7 @@ func transcodeCacheExt(outFormat string) string {
 }
 
 func (s *Server) transcodeCachePath(song *db.SongRecord, outFormat string, maxBitRate int) string {
-	dir := strings.TrimSpace(s.cfg.TranscodeCacheDir)
+	dir := strings.TrimSpace(s.currentCfg().TranscodeCacheDir)
 	if dir == "" || song == nil {
 		return ""
 	}
@@ -176,8 +176,8 @@ func (s *Server) serveCachedTranscodeFile(w http.ResponseWriter, r *http.Request
 
 // pruneTranscodeCache enforces TranscodeCacheMaxMB by evicting the oldest-accessed files first (LRU).
 func (s *Server) pruneTranscodeCache() {
-	maxMB := s.cfg.TranscodeCacheMaxMB
-	dir := strings.TrimSpace(s.cfg.TranscodeCacheDir)
+	maxMB := s.currentCfg().TranscodeCacheMaxMB
+	dir := strings.TrimSpace(s.currentCfg().TranscodeCacheDir)
 	if maxMB <= 0 || dir == "" {
 		return
 	}

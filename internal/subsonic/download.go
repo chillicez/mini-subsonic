@@ -61,7 +61,7 @@ func (s *Server) downloadDirectFile(w http.ResponseWriter, r *http.Request, song
 				lrc = cached
 			}
 		}
-		if lrc == "" && s.cfg.OnlineLyricsEnabled && s.lyricsProvider != nil {
+		if lrc == "" && s.runtime().cfg.OnlineLyricsEnabled && s.runtime().lyricsProvider != nil {
 			hasEmbedded := false
 			if probe, err := scanner.ProbeFile(r.Context(), song.SourcePath); err == nil && probe != nil {
 				hasEmbedded = extractLyricsTag(probe) != ""

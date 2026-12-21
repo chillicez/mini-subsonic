@@ -127,7 +127,7 @@ func (s *Server) buildSongSeed(songID int64) (*similarSeed, error) {
 	if alb, aErr := s.store.GetAlbumByID(sg.AlbumID); aErr == nil && alb != nil {
 		dirPath = alb.DirPath
 	}
-	l1, l2 := extractMediaDirLevels(s.cfg.MediaRoot, dirPath)
+	l1, l2 := extractMediaDirLevels(s.currentCfg().MediaRoot, dirPath)
 	return &similarSeed{
 		isArtistRadio:  false,
 		song:           sg,
@@ -163,7 +163,7 @@ func (s *Server) buildAlbumSeed(albumID int64) (*similarSeed, error) {
 	if len(songs) > 0 {
 		avgDur /= float64(len(songs))
 	}
-	l1, l2 := extractMediaDirLevels(s.cfg.MediaRoot, alb.DirPath)
+	l1, l2 := extractMediaDirLevels(s.currentCfg().MediaRoot, alb.DirPath)
 	return &similarSeed{
 		isArtistRadio:  false,
 		artistID:       alb.ArtistID,
@@ -233,7 +233,7 @@ func (s *Server) buildArtistSeed(artistID int64) (*similarSeed, error) {
 			aaFreq[aa]++
 		}
 		if dir := albumDirMap[sg.AlbumID]; dir != "" {
-			l1, l2 := extractMediaDirLevels(s.cfg.MediaRoot, dir)
+			l1, l2 := extractMediaDirLevels(s.currentCfg().MediaRoot, dir)
 			if l1 != "" {
 				l1Freq[l1]++
 			}
@@ -253,7 +253,7 @@ func (s *Server) buildArtistSeed(artistID int64) (*similarSeed, error) {
 			years = append(years, alb.Year)
 		}
 		if len(l1Freq) == 0 {
-			l1, l2 := extractMediaDirLevels(s.cfg.MediaRoot, alb.DirPath)
+			l1, l2 := extractMediaDirLevels(s.currentCfg().MediaRoot, alb.DirPath)
 			if l1 != "" {
 				l1Freq[l1]++
 			}
@@ -390,7 +390,7 @@ func (s *Server) recommendSimilarSongs(user string, seed *similarSeed, count int
 		if !passesSimilarHygiene(seed, cand, prefs.Ratings[cand.ID]) {
 			continue
 		}
-		score := scoreSimilarCandidate(seed, cand, s.cfg.MediaRoot, albumDirMap[cand.AlbumID], inPlaylist[cand.ID], prefs.Starred[cand.ID] != "", prefs.Ratings[cand.ID], prefs.Stats[cand.ID].PlayCount)
+		score := scoreSimilarCandidate(seed, cand, s.currentCfg().MediaRoot, albumDirMap[cand.AlbumID], inPlaylist[cand.ID], prefs.Starred[cand.ID] != "", prefs.Ratings[cand.ID], prefs.Stats[cand.ID].PlayCount)
 		// Controlled jitter (±8 pts) so repeated "Start Radio" calls feel fresh within the same neighborhood.
 		jitter := (rand.Float64()*2.0 - 1.0) * 8.0
 		scored = append(scored, scoredCandidate{

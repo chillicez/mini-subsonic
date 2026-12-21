@@ -124,7 +124,7 @@ func (s *Server) ensureCoverCached(ctx context.Context, album *db.AlbumRecord, s
 		if ext == "" {
 			ext = ".jpg"
 		}
-		cachePath := filepath.Join(s.cfg.CoverCacheDir, key+"_orig"+ext)
+		cachePath := filepath.Join(s.currentCfg().CoverCacheDir, key+"_orig"+ext)
 		ct := imageContentType(ext)
 		if _, err := os.Stat(cachePath); err == nil {
 			return cachePath, ct, nil
@@ -146,7 +146,7 @@ func (s *Server) ensureCoverCached(ctx context.Context, album *db.AlbumRecord, s
 	if size > 0 {
 		name = fmt.Sprintf("%s_%d.jpg", key, size)
 	}
-	cachePath := filepath.Join(s.cfg.CoverCacheDir, name)
+	cachePath := filepath.Join(s.currentCfg().CoverCacheDir, name)
 	if _, err := os.Stat(cachePath); err == nil {
 		return cachePath, "image/jpeg", nil
 	}
