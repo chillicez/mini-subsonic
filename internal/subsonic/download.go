@@ -12,7 +12,6 @@ import (
 	"strings"
 
 	"mini-subsonic/internal/db"
-	"mini-subsonic/internal/scanner"
 )
 
 func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
@@ -54,7 +53,17 @@ func (s *Server) downloadDirectFile(w http.ResponseWriter, r *http.Request, song
 
 	// Check for matching external .lrc, cached .lrc, or (when enabled and no embedded lyrics exist)
 	// online lyrics on GET requests; if found and format supports remuxing, embed as LYRICS tag.
-	if r.Method != http.MethodHead {
+	if r.Method == http.MethodHead {
+		// If an external .lrc exists and this format supports remuxing, GET will embed LYRICS
+		// and change the byte length, so avoid promising the original file Content-Length on HEAD.
+		if _, _, canRemux := remuxFormatForDirectLyrics(song.Suffix); canRemux && findExternalLRC(song) != "" {
+			w.Header().Set("Content-Type", song.ContentType)
+			setAttachmentHeader(w, filename)
+			w.Header().Set("Cache-Control", "no-store")
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+	} else {
 		lrc := findExternalLRC(song)
 		if lrc == "" {
 			if cached, modTime, ok := s.readCachedLyricsMeta(song); ok && !s.shouldRefreshCachedLyrics(cached, modTime) {
@@ -63,7 +72,7 @@ func (s *Server) downloadDirectFile(w http.ResponseWriter, r *http.Request, song
 		}
 		if lrc == "" && s.runtime().cfg.OnlineLyricsEnabled && s.runtime().lyricsProvider != nil {
 			hasEmbedded := false
-			if probe, err := scanner.ProbeFile(r.Context(), song.SourcePath); err == nil && probe != nil {
+			if probe, err := s.probeCache.ProbeFile(r.Context(), song.SourcePath); err == nil && probe != nil {
 				hasEmbedded = extractLyricsTag(probe) != ""
 			}
 			if !hasEmbedded {

@@ -133,7 +133,7 @@ func (s *Store) ListAlbumsQuery(opt AlbumListOptions) ([]AlbumRecord, error) {
 		return nil, nil
 	case "bygenre":
 		if opt.Genre != "" {
-			where = append(where, "LOWER(genre) = LOWER(?)")
+			where = append(where, "genre = ? COLLATE NOCASE")
 			args = append(args, opt.Genre)
 		}
 	default:
@@ -448,7 +448,7 @@ func (s *Store) ListSongsByGenre(genre string, limit, offset int) ([]SongRecord,
 		       duration_sec, start_sec, end_sec, is_cue_track,
 		       suffix, bit_rate, sample_rate, channels, size_bytes, content_type, file_mtime, created_at, content_fp, mbid
 		FROM songs
-		WHERE LOWER(genre) = LOWER(?)
+		WHERE genre = ? COLLATE NOCASE
 		ORDER BY album_id ASC, disc_no ASC, track_no ASC
 		LIMIT ? OFFSET ?
 	`, genre, limit, offset)
@@ -469,7 +469,7 @@ func (s *Store) ListRandomSongs(size int, genre string, fromYear, toYear int) ([
 	var where []string
 	var args []any
 	if genre != "" {
-		where = append(where, "LOWER(genre) = LOWER(?)")
+		where = append(where, "genre = ? COLLATE NOCASE")
 		args = append(args, genre)
 	}
 	if fromYear > 0 {

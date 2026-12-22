@@ -73,13 +73,15 @@ CREATE TABLE IF NOT EXISTS meta (
 	value TEXT NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS idx_albums_artist_id   ON albums(artist_id);
-CREATE INDEX IF NOT EXISTS idx_albums_year        ON albums(year);
-CREATE INDEX IF NOT EXISTS idx_albums_genre       ON albums(genre COLLATE NOCASE);
-CREATE INDEX IF NOT EXISTS idx_songs_album_order  ON songs(album_id, disc_no, track_no, id);
-CREATE INDEX IF NOT EXISTS idx_songs_artist_id    ON songs(artist_id);
-CREATE INDEX IF NOT EXISTS idx_songs_source_path  ON songs(source_path);
-CREATE INDEX IF NOT EXISTS idx_songs_genre_id     ON songs(genre COLLATE NOCASE, id);
+CREATE INDEX IF NOT EXISTS idx_artists_name_nocase ON artists(name COLLATE NOCASE);
+CREATE INDEX IF NOT EXISTS idx_albums_artist_id    ON albums(artist_id);
+CREATE INDEX IF NOT EXISTS idx_albums_year         ON albums(year);
+CREATE INDEX IF NOT EXISTS idx_albums_genre        ON albums(genre COLLATE NOCASE);
+CREATE INDEX IF NOT EXISTS idx_songs_album_order   ON songs(album_id, disc_no, track_no, id);
+CREATE INDEX IF NOT EXISTS idx_songs_artist_id     ON songs(artist_id);
+CREATE INDEX IF NOT EXISTS idx_songs_source_path   ON songs(source_path);
+CREATE INDEX IF NOT EXISTS idx_songs_genre_id      ON songs(genre COLLATE NOCASE, id);
+CREATE INDEX IF NOT EXISTS idx_songs_year          ON songs(year);
 `
 
 const userSchemaSQL = `
@@ -280,6 +282,7 @@ CREATE TABLE IF NOT EXISTS play_queue_songs_v2 (
 	PRIMARY KEY (username, position)
 );
 
+CREATE INDEX IF NOT EXISTS idx_user_tracks_mbid     ON user_tracks(mbid);
 CREATE INDEX IF NOT EXISTS idx_user_tracks_fp       ON user_tracks(content_fp);
 CREATE INDEX IF NOT EXISTS idx_user_tracks_path     ON user_tracks(rel_path, cue_index);
 CREATE INDEX IF NOT EXISTS idx_user_tracks_norm     ON user_tracks(norm_title, norm_album, norm_artist);

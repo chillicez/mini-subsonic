@@ -5,7 +5,7 @@ import "encoding/xml"
 const (
 	APIVersion    = "1.16.1"
 	ServerType    = "mini-subsonic"
-	ServerVersion = "0.1.0"
+	ServerVersion = "0.10.1"
 	XMLNamespace  = "http://subsonic.org/restapi"
 )
 

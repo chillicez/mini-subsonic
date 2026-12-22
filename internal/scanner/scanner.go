@@ -3,6 +3,7 @@ package scanner
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"log/slog"
@@ -21,6 +22,7 @@ import (
 const (
 	scanSchemaVersion   = "9"
 	metaScanFingerprint = "scan_fingerprint"
+	metaDirSidecarSigs  = "dir_sidecar_sigs"
 	maxProbeWorkers     = 4
 )
 
@@ -109,6 +111,29 @@ func detectTakCodecType(path string) (int, bool) {
 		return -1, false
 	}
 	return int(hdr[8] & 0x3f), true
+}
+
+// dirSidecarSignature fingerprints a directory's external cover file and any .cue files
+// by name/mtime/size so in-place replacements trigger an incremental rescan.
+func dirSidecarSignature(dir, coverPath string) string {
+	var sb strings.Builder
+	if coverPath != "" {
+		if st, err := os.Stat(coverPath); err == nil {
+			fmt.Fprintf(&sb, "c:%s:%d:%d;", filepath.Base(coverPath), st.ModTime().Unix(), st.Size())
+		}
+	}
+	entries, err := os.ReadDir(dir)
+	if err == nil {
+		for _, e := range entries {
+			if e.IsDir() || !strings.EqualFold(filepath.Ext(e.Name()), ".cue") {
+				continue
+			}
+			if info, err := e.Info(); err == nil {
+				fmt.Fprintf(&sb, "q:%s:%d:%d;", e.Name(), info.ModTime().Unix(), info.Size())
+			}
+		}
+	}
+	return sb.String()
 }
 
 func probeWorkers() int {
@@ -256,6 +281,13 @@ func FullScan(store *db.Store, mediaRoot string, opts ScanOptions) (*ScanSummary
 	}
 	sort.Strings(dirs)
 
+	// Load previous per-directory external cover + .cue signatures so same-name replacements trigger rescan.
+	prevSigs := make(map[string]string)
+	if rawSigs, err := store.GetMeta(metaDirSidecarSigs); err == nil && rawSigs != "" {
+		_ = json.Unmarshal([]byte(rawSigs), &prevSigs)
+	}
+	nextSigs := make(map[string]string, len(dirs))
+
 	// 2. Classify directories: unchanged ones keep their rows, changed ones become probe jobs.
 	var jobs []dirJob
 	for _, dir := range dirs {
@@ -288,8 +320,13 @@ func FullScan(store *db.Store, mediaRoot string, opts ScanOptions) (*ScanSummary
 				}
 			}
 		}
+		cover, _ := FindExternalCover(dir)
+		sig := dirSidecarSignature(dir, cover)
+		nextSigs[dir] = sig
 		if !dirty {
-			if cover, _ := FindExternalCover(dir); cover != storedCovers[dir] {
+			if cover != storedCovers[dir] {
+				dirty = true
+			} else if prevSig, ok := prevSigs[dir]; ok && prevSig != sig {
 				dirty = true
 			}
 		}
@@ -390,6 +427,9 @@ func FullScan(store *db.Store, mediaRoot string, opts ScanOptions) (*ScanSummary
 		deleted, err := db.PruneAndRecompute(pruneTx, seen)
 		if err != nil {
 			return nil, fmt.Errorf("prune and recompute: %w", err)
+		}
+		if b, err := json.Marshal(nextSigs); err == nil {
+			_ = db.SetMeta(pruneTx, metaDirSidecarSigs, string(b))
 		}
 		if err := db.SetMeta(pruneTx, metaScanFingerprint, fingerprint); err != nil {
 			return nil, fmt.Errorf("save scan fingerprint: %w", err)

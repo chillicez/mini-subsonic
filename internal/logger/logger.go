@@ -29,6 +29,8 @@ func newDailyFileWriter(dir string) (*dailyFileWriter, error) {
 	return w, nil
 }
 
+const logRetentionDays = 7
+
 func (w *dailyFileWriter) rotateLocked(dateStr string) error {
 	if w.file != nil {
 		_ = w.file.Close()
@@ -41,7 +43,36 @@ func (w *dailyFileWriter) rotateLocked(dateStr string) error {
 	}
 	w.file = f
 	w.curDate = dateStr
+	w.pruneOldLogsLocked(time.Now())
 	return nil
+}
+
+// pruneOldLogsLocked removes mini-subsonic-YYYY-MM-DD.log files older than 7 days.
+func (w *dailyFileWriter) pruneOldLogsLocked(now time.Time) {
+	entries, err := os.ReadDir(w.dir)
+	if err != nil {
+		return
+	}
+	cutoff := now.AddDate(0, 0, -logRetentionDays).Format("2006-01-02")
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if !strings.HasPrefix(name, "mini-subsonic-") || !strings.HasSuffix(name, ".log") {
+			continue
+		}
+		datePart := strings.TrimSuffix(strings.TrimPrefix(name, "mini-subsonic-"), ".log")
+		if len(datePart) != len("2006-01-02") {
+			continue
+		}
+		if _, err := time.Parse("2006-01-02", datePart); err != nil {
+			continue
+		}
+		if datePart < cutoff {
+			_ = os.Remove(filepath.Join(w.dir, name))
+		}
+	}
 }
 
 func (w *dailyFileWriter) Write(p []byte) (int, error) {

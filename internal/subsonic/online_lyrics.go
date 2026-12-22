@@ -24,7 +24,7 @@ import (
 )
 
 const (
-	onlineLyricsUserAgent      = "mini-subsonic/0.9.2 (https://github.com/chillicez/mini-subsonic)"
+	onlineLyricsUserAgent      = "mini-subsonic/" + ServerVersion + " (https://github.com/chillicez/mini-subsonic)"
 	onlineLyricsTotalTimeout   = 8 * time.Second
 	onlineLyricsRequestTimeout = 5 * time.Second
 	lyricaTotalTimeout         = 20 * time.Second
@@ -688,7 +688,9 @@ func (s *Server) fetchOnlineLyrics(ctx context.Context, song *db.SongRecord) str
 		if timeout <= 0 {
 			timeout = onlineLyricsTotalTimeout
 		}
-		fetchCtx, cancel := context.WithTimeout(ctx, timeout)
+		// Detach from the first caller's cancel signal so skipping a track doesn't abort
+		// concurrent waiters or prevent caching the fetched lyrics.
+		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 		defer cancel()
 
 		lyrics, defMiss, err := provider.Fetch(fetchCtx, song)
@@ -860,12 +862,13 @@ func (g *lyricsFlightGroup) Do(key string, fn func() string) string {
 	g.calls[key] = c
 	g.mu.Unlock()
 
+	defer func() {
+		g.mu.Lock()
+		delete(g.calls, key)
+		g.mu.Unlock()
+		c.wg.Done()
+	}()
 	c.val = fn()
-	c.wg.Done()
-
-	g.mu.Lock()
-	delete(g.calls, key)
-	g.mu.Unlock()
 	return c.val
 }
 

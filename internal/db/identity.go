@@ -3,6 +3,7 @@ package db
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"log/slog"
 	"math"
 	"path/filepath"
 	"strconv"
@@ -202,6 +203,26 @@ func (idx *trackIndex) matchSong(relPath string, sg SongRecord) *userTrackRow {
 }
 
 func (s *Store) healUserTrackIfNeeded(r *userTrackRow, relPath string, sg SongRecord) {
+	if !s.prepareUserTrackHeal(r, relPath, sg) {
+		return
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	if _, err := s.UserDB.Exec(`
+		UPDATE user_tracks SET
+			mbid = ?, content_fp = ?, rel_path = ?, cue_index = ?,
+			norm_title = ?, norm_album = ?, norm_artist = ?,
+			title = ?, album = ?, artist = ?, year = ?,
+			duration_sec = ?, disc_no = ?, track_no = ?, updated_at = ?
+		WHERE track_uid = ?
+	`, r.MBID, r.ContentFP, r.RelPath, r.CueIndex,
+		r.NormTitle, r.NormAlbum, r.NormArtist,
+		r.Title, r.Album, r.Artist, r.Year,
+		r.DurationSec, r.DiscNo, r.TrackNo, now, r.TrackUID); err != nil {
+		slog.Warn("user_tracks self-heal update failed", "track_uid", r.TrackUID, "rel_path", relPath, "err", err)
+	}
+}
+
+func (s *Store) prepareUserTrackHeal(r *userTrackRow, relPath string, sg SongRecord) bool {
 	nt := NormalizeMeta(sg.Title)
 	na := NormalizeMeta(sg.Album)
 	nar := NormalizeMeta(sg.Artist)
@@ -218,20 +239,8 @@ func (s *Store) healUserTrackIfNeeded(r *userTrackRow, relPath string, sg SongRe
 		r.Title == sg.Title && r.Album == sg.Album && r.Artist == sg.Artist &&
 		r.Year == sg.Year && math.Abs(r.DurationSec-sg.DurationSec) < 0.5 &&
 		r.DiscNo == sg.DiscNo && r.TrackNo == sg.TrackNo {
-		return
+		return false
 	}
-	now := time.Now().UTC().Format(time.RFC3339)
-	_, _ = s.UserDB.Exec(`
-		UPDATE user_tracks SET
-			mbid = ?, content_fp = ?, rel_path = ?, cue_index = ?,
-			norm_title = ?, norm_album = ?, norm_artist = ?,
-			title = ?, album = ?, artist = ?, year = ?,
-			duration_sec = ?, disc_no = ?, track_no = ?, updated_at = ?
-		WHERE track_uid = ?
-	`, newMBID, newFP, relPath, sg.CueIndex,
-		nt, na, nar,
-		sg.Title, sg.Album, sg.Artist, sg.Year,
-		sg.DurationSec, sg.DiscNo, sg.TrackNo, now, r.TrackUID)
 	r.MBID = newMBID
 	r.ContentFP = newFP
 	r.RelPath = relPath
@@ -246,6 +255,49 @@ func (s *Store) healUserTrackIfNeeded(r *userTrackRow, relPath string, sg SongRe
 	r.DurationSec = sg.DurationSec
 	r.DiscNo = sg.DiscNo
 	r.TrackNo = sg.TrackNo
+	return true
+}
+
+func (s *Store) flushUserTrackHeals(heals []*userTrackRow) {
+	if len(heals) == 0 {
+		return
+	}
+	tx, err := s.UserDB.Begin()
+	if err != nil {
+		slog.Warn("user_tracks batch self-heal begin failed", "count", len(heals), "err", err)
+		return
+	}
+	defer tx.Rollback()
+
+	stmt, err := tx.Prepare(`
+		UPDATE user_tracks SET
+			mbid = ?, content_fp = ?, rel_path = ?, cue_index = ?,
+			norm_title = ?, norm_album = ?, norm_artist = ?,
+			title = ?, album = ?, artist = ?, year = ?,
+			duration_sec = ?, disc_no = ?, track_no = ?, updated_at = ?
+		WHERE track_uid = ?
+	`)
+	if err != nil {
+		slog.Warn("user_tracks batch self-heal prepare failed", "count", len(heals), "err", err)
+		return
+	}
+	defer stmt.Close()
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	for _, r := range heals {
+		if _, err := stmt.Exec(
+			r.MBID, r.ContentFP, r.RelPath, r.CueIndex,
+			r.NormTitle, r.NormAlbum, r.NormArtist,
+			r.Title, r.Album, r.Artist, r.Year,
+			r.DurationSec, r.DiscNo, r.TrackNo, now, r.TrackUID,
+		); err != nil {
+			slog.Warn("user_tracks batch self-heal exec failed", "track_uid", r.TrackUID, "err", err)
+			return
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		slog.Warn("user_tracks batch self-heal commit failed", "count", len(heals), "err", err)
+	}
 }
 
 // ResolveOrCreateTrackUID returns the stable track_uid for a song in library.db,
@@ -318,16 +370,22 @@ func (s *Store) resolveLibraryTracks() (songIDToUID map[int64]string, uidToSong 
 	}
 	songIDToUID = make(map[int64]string, len(idx.rows))
 	uidToSong = make(map[string]SongRecord, len(idx.rows))
+	var heals []*userTrackRow
+	seenHeal := make(map[string]bool)
 	for _, sg := range songs {
 		rp := s.relPath(sg.SourcePath)
 		if r := idx.matchSong(rp, sg); r != nil {
-			s.healUserTrackIfNeeded(r, rp, sg)
+			if s.prepareUserTrackHeal(r, rp, sg) && !seenHeal[r.TrackUID] {
+				seenHeal[r.TrackUID] = true
+				heals = append(heals, r)
+			}
 			songIDToUID[sg.ID] = r.TrackUID
 			if _, exists := uidToSong[r.TrackUID]; !exists {
 				uidToSong[r.TrackUID] = sg
 			}
 		}
 	}
+	s.flushUserTrackHeals(heals)
 	return songIDToUID, uidToSong, nil
 }
 

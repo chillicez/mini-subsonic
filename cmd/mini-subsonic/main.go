@@ -98,43 +98,46 @@ func runServe(args []string) {
 		fmt.Fprintf(os.Stderr, "load config: %v\n", err)
 		os.Exit(1)
 	}
-	if *listen != "" {
-		cfg.Listen = *listen
+	applyFlags := func(c *config.Config) {
+		if *listen != "" {
+			c.Listen = *listen
+		}
+		if *mediaRoot != "" {
+			c.MediaRoot = *mediaRoot
+		}
+		if *dbPath != "" {
+			c.DBPath = *dbPath
+		}
+		if *logDir != "" {
+			c.LogDir = *logDir
+		}
+		if *scanInterval != "" {
+			c.ScanInterval = *scanInterval
+		}
+		if *embeddedCue != "" {
+			c.EmbeddedCueFormats = *embeddedCue
+		}
+		if readExtCueSet {
+			c.ReadExternalCue = *readExtCue
+		}
+		if *lossyCueMin >= 0 {
+			c.LossyCueMinMinutes = *lossyCueMin
+		}
+		if *transcodeMode != "" {
+			c.TranscodeMode = *transcodeMode
+		}
+		if *transcodeFormat != "" {
+			c.TranscodeFormat = *transcodeFormat
+		}
+		if *transcodeBitRate > 0 {
+			c.TranscodeBitRate = *transcodeBitRate
+		}
+		if *transcodeWhitelist != "" {
+			c.TranscodeWhitelist = *transcodeWhitelist
+		}
+		config.NormalizeTranscode(c)
 	}
-	if *mediaRoot != "" {
-		cfg.MediaRoot = *mediaRoot
-	}
-	if *dbPath != "" {
-		cfg.DBPath = *dbPath
-	}
-	if *logDir != "" {
-		cfg.LogDir = *logDir
-	}
-	if *scanInterval != "" {
-		cfg.ScanInterval = *scanInterval
-	}
-	if *embeddedCue != "" {
-		cfg.EmbeddedCueFormats = *embeddedCue
-	}
-	if readExtCueSet {
-		cfg.ReadExternalCue = *readExtCue
-	}
-	if *lossyCueMin >= 0 {
-		cfg.LossyCueMinMinutes = *lossyCueMin
-	}
-	if *transcodeMode != "" {
-		cfg.TranscodeMode = *transcodeMode
-	}
-	if *transcodeFormat != "" {
-		cfg.TranscodeFormat = *transcodeFormat
-	}
-	if *transcodeBitRate > 0 {
-		cfg.TranscodeBitRate = *transcodeBitRate
-	}
-	if *transcodeWhitelist != "" {
-		cfg.TranscodeWhitelist = *transcodeWhitelist
-	}
-	config.NormalizeTranscode(&cfg)
+	applyFlags(&cfg)
 
 	if *dockerMode {
 		st, err := os.Stat(cfg.MediaRoot)
@@ -204,6 +207,7 @@ func runServe(args []string) {
 					slog.Error("reload config failed; keeping current config", "config", resolvedCfg, "err", err)
 					continue
 				}
+				applyFlags(&newCfg)
 				srv.Reload(newCfg)
 			}
 		}

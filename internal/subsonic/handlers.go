@@ -78,9 +78,7 @@ func (s *Server) handleGetArtists(w http.ResponseWriter, r *http.Request) {
 	}
 	user := strings.TrimSpace(r.FormValue("u"))
 	indexes := groupArtistsByIndex(artists, false)
-	for i := range indexes {
-		s.enrichArtistsID3(user, indexes[i].Artist)
-	}
+	s.enrichIndexArtistsID3(user, indexes)
 	resp := okResponse()
 	resp.Artists = &ArtistsID3{
 		IgnoredArticles: "",
@@ -380,7 +378,7 @@ func (s *Server) toChild(sg db.SongRecord, coverID string, whitelisted bool) Chi
 	}
 	if whitelisted {
 		// Whitelisted local networks receive direct play; CUE and rare lossless formats (TAK/APE/TTA)
-		// decode losslessly to FLAC (or MP3 for lossy mixes), and MPC transcodes to the configured
+		// decode losslessly to FLAC (or stream-copy for lossy mixes), and MPC transcodes to the configured
 		// compatibility format (default opus; "mpc" streams directly), while WV/WAV stream directly.
 		if s.needsLossyCompatTranscode(sg.Suffix) {
 			c.TranscodedSuffix, c.TranscodedContentType = targetTranscodeType(s.currentCfg().TranscodeMpcFormat)
@@ -389,21 +387,24 @@ func (s *Server) toChild(sg db.SongRecord, coverID string, whitelisted bool) Chi
 				c.TranscodedSuffix = "flac"
 				c.TranscodedContentType = "audio/flac"
 			} else {
-				c.TranscodedSuffix = "mp3"
-				c.TranscodedContentType = "audio/mpeg"
+				c.TranscodedSuffix = sg.Suffix
+				c.TranscodedContentType = sg.ContentType
 			}
 		}
 	} else if s.shouldTranscodeSong(sg) {
 		cfg := s.currentCfg()
 		if s.needsLossyCompatTranscode(sg.Suffix) && cfg.TranscodeMode != config.TranscodeAll {
 			c.TranscodedSuffix, c.TranscodedContentType = targetTranscodeType(cfg.TranscodeMpcFormat)
+		} else if sg.IsCueTrack && !isLosslessSong(sg) && cfg.TranscodeMode == config.TranscodeNone {
+			c.TranscodedSuffix = sg.Suffix
+			c.TranscodedContentType = sg.ContentType
 		} else {
 			c.TranscodedSuffix, c.TranscodedContentType = targetTranscodeType(cfg.TranscodeFormat)
 		}
 	} else if sg.IsCueTrack {
-		// Lossy CUE mix under lossless-only transcode mode: slice as MP3.
-		c.TranscodedSuffix = "mp3"
-		c.TranscodedContentType = "audio/mpeg"
+		// Lossy CUE mix under lossless-only mode or below lossy_min_bitrate: stream-copy source format.
+		c.TranscodedSuffix = sg.Suffix
+		c.TranscodedContentType = sg.ContentType
 	}
 	return c
 }

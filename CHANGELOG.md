@@ -1,5 +1,47 @@
 # Changelog
 
+## 0.10.1 (2026-12-23)
+
+### 中文
+- **播放与配置正确性修复**：
+  - `reload` / `SIGHUP` 重新加载配置后保留启动时的 CLI 覆盖参数（`-listen`、`-transcode-*`、`-scan-interval` 等）。
+  - 修复 sticky 会话覆盖客户端显式 `format`/`maxBitRate` 的问题，且 `direct` 粘滞仅在 `Range > 0` 续传时生效，避免非 Range 新请求绕过策略。
+  - 修复有损源在 `timeOffset > 0`、`format=raw`/`wav`/`alac`/`mpc` 等请求下误落入 FLAC 转码的问题；实时管道输出 `mp4` 时自动改用 `frag_keyframe+empty_moov` 替代 `+faststart`。
+  - 统一 `toChild` 对有损 CUE 分轨上报的 `transcodedSuffix`/`transcodedContentType` 与实际流复制/转码行为。
+  - 修复直出 `download` 在存在外置 `.lrc` 时 `HEAD` 错误承诺原文件 `Content-Length` 的问题。
+- **并发健壮性、缓存与日志运维**：
+  - 在线歌词 singleflight 改用 `context.WithoutCancel(ctx)` 隔离首个调用方取消信号（避免切歌连累并发等待者与缓存写入），并为歌词/转码/封面去重组补齐 `defer` panic 保护。
+  - `playbackLogWriter` 补齐 `Unwrap()`、`Flush()` 与 `ReadFrom()`，恢复直出大文件零拷贝 `sendfile`。
+  - 转码缓存 LRU 淘汰保护刚构建的新文件（避免单文件超过 `cache_max_mb` 时反复抖动），并按曲目时长动态放宽 `ffmpeg` 构建超时（120s～10m）。
+  - 新增按 `(path, mtime, size)` 索引的 `ffprobe` 进程内 LRU 缓存（上限 256），消除重复 `getLyricsBySongId`/`download` 的进程 spawn 开销。
+  - 日志按天滚动时自动清理超过 **7 天**的历史日志文件。
+  - 统一 `ServerVersion` 与在线歌词 `User-Agent` 版本常量为 `0.10.1`。
+- **增量扫描与数据库性能**：
+  - 增量扫描记录每目录外部封面与 `.cue` 的 `mtime+size` 签名，支持同名替换 `cover.jpg` 与修改外置 `.cue` 自动触发增量重扫。
+  - `resolveLibraryTracks` 自愈写入改为收集后单事务批量 `UPDATE` 并记录失败日志（不再静默吞掉 `SQLITE_BUSY`）。
+  - `handleGetArtists` 将 `enrichIndexArtistsID3` 移出字母桶循环（消除 26+ 次重复查询）；`LOWER(genre) = LOWER(?)` 改为 `genre = ? COLLATE NOCASE` 以命中索引；新增 `idx_artists_name_nocase`、`idx_songs_year`、`idx_user_tracks_mbid` 索引。
+
+### English
+- **Playback & Config Correctness**:
+  - Preserved startup CLI flag overrides across `SIGHUP` / `reload`.
+  - Fixed sticky sessions so they never override explicit client `format`/`maxBitRate`, and restricted `direct` stickiness to `Range > 0` continuations.
+  - Prevented lossy sources from falling through to FLAC on `timeOffset > 0`, `format=raw`/`wav`/`alac`/`mpc`, etc.; switched piped `mp4` muxing from `+faststart` to `frag_keyframe+empty_moov`.
+  - Aligned `toChild` advertised `transcodedSuffix`/`transcodedContentType` for lossy CUE tracks with actual stream behavior.
+  - Stopped `downloadDirectFile` `HEAD` from promising un-remuxed `Content-Length` when an external `.lrc` will be embedded on `GET`.
+- **Concurrency, Cache & Ops**:
+  - Detached online lyrics singleflight from the first caller's cancellation using `context.WithoutCancel(ctx)`, and added `defer` panic safety across lyrics/transcode/cover dedup groups.
+  - Added `Unwrap()`, `Flush()`, and `ReadFrom()` on `playbackLogWriter` to restore zero-copy `sendfile`.
+  - Protected newly built transcode cache files from immediate eviction during LRU prune and scaled `ffmpeg` build timeout dynamically (120s–10m).
+  - Added bounded in-memory `(path, mtime, size)` LRU cache (256 entries) for `ffprobe` in lyrics/download paths.
+  - Added automatic **7-day retention** cleanup for daily rotating log files.
+  - Unified `ServerVersion` and online lyrics `User-Agent` to `0.10.1`.
+- **Scanner & Database Performance**:
+  - Tracked per-directory external cover and `.cue` `mtime+size` signatures so in-place replacements trigger incremental rescans.
+  - Batched `user_tracks` self-healing updates in a single transaction with error logging instead of silent per-row auto-commits.
+  - Hoisted artist enrichment out of the index bucket loop in `handleGetArtists`, changed `LOWER(genre) = LOWER(?)` to `genre = ? COLLATE NOCASE`, and added `idx_artists_name_nocase`, `idx_songs_year`, and `idx_user_tracks_mbid` indexes.
+
+---
+
 ## 0.10.0 (2026-12-22)
 
 ### 中文

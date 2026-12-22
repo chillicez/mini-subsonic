@@ -321,6 +321,32 @@ func (s *Server) enrichAlbumsID3(user string, items []AlbumID3) {
 	}
 }
 
+func (s *Server) enrichIndexArtistsID3(user string, indexes []Index) {
+	if len(indexes) == 0 {
+		return
+	}
+	starred, _ := s.store.GetStarredIDMap(user, "artist")
+	ratings, _ := s.store.GetRatingsIDMap(user, "artist")
+	if len(starred) == 0 && len(ratings) == 0 {
+		return
+	}
+	for idx := range indexes {
+		items := indexes[idx].Artist
+		for i := range items {
+			id, ok := parseIDParam(items[i].ID)
+			if !ok {
+				continue
+			}
+			if ts, ok := starred[id]; ok {
+				items[i].Starred = ts
+			}
+			if rt, ok := ratings[id]; ok {
+				items[i].UserRating = rt
+			}
+		}
+	}
+}
+
 func (s *Server) enrichArtistsID3(user string, items []ArtistID3) {
 	if len(items) == 0 {
 		return

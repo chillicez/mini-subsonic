@@ -204,15 +204,19 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 
 	// Sticky per-(user, client, song_id) session: keeps in-progress or pre-cached tracks
-	// on the same format across Wi-Fi <-> cellular IP switches.
+	// on the same format across Wi-Fi <-> cellular IP switches without overriding explicit
+	// client params or bypassing policy on fresh non-Range GET requests.
 	stickyHit := false
-	if !explicitClientParams || s.currentCfg().TranscodeOverride {
+	if !explicitClientParams {
 		if sess, ok := s.streamSessions.Get(user, client, song.ID, now); ok {
-			stickyHit = true
 			if sess.direct && directCapable {
-				reqFormat = ""
-				maxBitRate = 0
+				if positiveRange {
+					stickyHit = true
+					reqFormat = ""
+					maxBitRate = 0
+				}
 			} else {
+				stickyHit = true
 				reqFormat = sess.reqFormat
 				maxBitRate = sess.maxBitRate
 			}
@@ -273,9 +277,9 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Intercept lossy-to-FLAC stream requests to prevent 3-4x bandwidth/cache bloat
-	// (e.g. clients requesting format=flac for unsupported lossy formats like .mpc).
-	if !isLosslessSong(*song) && strings.EqualFold(reqFormat, "flac") {
+	// Intercept lossy-to-lossless/unsupported stream requests to prevent 3-4x bandwidth/cache bloat
+	// (e.g. clients requesting format=flac/wav/mpc for lossy sources).
+	if !isLosslessSong(*song) && isDisallowedLossyTarget(reqFormat, isMpc) {
 		if isMpc {
 			if whitelisted {
 				reqFormat = s.currentCfg().TranscodeMpcFormat
@@ -369,6 +373,30 @@ func (lw *playbackLogWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
+func (lw *playbackLogWriter) Unwrap() http.ResponseWriter {
+	return lw.ResponseWriter
+}
+
+func (lw *playbackLogWriter) Flush() {
+	if fl, ok := lw.ResponseWriter.(http.Flusher); ok {
+		fl.Flush()
+	}
+}
+
+func (lw *playbackLogWriter) ReadFrom(r io.Reader) (int64, error) {
+	if lw.status == 0 {
+		lw.status = http.StatusOK
+	}
+	if rf, ok := lw.ResponseWriter.(io.ReaderFrom); ok {
+		n, err := rf.ReadFrom(r)
+		lw.bytes += n
+		return n, err
+	}
+	n, err := io.Copy(lw.ResponseWriter, r)
+	lw.bytes += n
+	return n, err
+}
+
 func (s *Server) serveDirectFile(w http.ResponseWriter, r *http.Request, song *db.SongRecord, user, client string) {
 	start := time.Now()
 	f, err := os.Open(song.SourcePath)
@@ -451,6 +479,10 @@ func (s *Server) streamWithFFmpeg(w http.ResponseWriter, r *http.Request, song *
 	}
 
 	outFormat, codecArgs, contentType := selectStreamProfile(song, reqFormat, maxBitRate)
+	// Avoid +faststart when streaming mp4 directly to a non-seekable pipe.
+	if outFormat == "mp4" && !useCachePipeSafe(timeOffset, s.currentCfg().TranscodeCacheDir, s.currentCfg().TranscodeCacheMaxMB) {
+		codecArgs = replaceFaststartForPipe(codecArgs)
+	}
 	etag := transcodeStreamETag(song, outFormat, maxBitRate)
 
 	useCache := timeOffset == 0 && strings.TrimSpace(s.currentCfg().TranscodeCacheDir) != "" && s.currentCfg().TranscodeCacheMaxMB > 0
@@ -588,12 +620,38 @@ func (s *Server) streamWithFFmpeg(w http.ResponseWriter, r *http.Request, song *
 	}
 }
 
+func isDisallowedLossyTarget(reqFormat string, isMpcCompat bool) bool {
+	switch strings.ToLower(strings.TrimSpace(reqFormat)) {
+	case "flac", "wav", "alac", "aiff", "ape", "tak", "wv", "tta":
+		return true
+	case "mpc":
+		return isMpcCompat
+	default:
+		return false
+	}
+}
+
+func useCachePipeSafe(timeOffset float64, cacheDir string, maxMB int) bool {
+	return timeOffset == 0 && strings.TrimSpace(cacheDir) != "" && maxMB > 0
+}
+
+func replaceFaststartForPipe(args []string) []string {
+	out := make([]string, len(args))
+	copy(out, args)
+	for i := 0; i < len(out)-1; i++ {
+		if out[i] == "-movflags" && strings.Contains(out[i+1], "faststart") {
+			out[i+1] = "frag_keyframe+empty_moov"
+		}
+	}
+	return out
+}
+
 // selectStreamProfile chooses the output muxer/codec for streamWithFFmpeg.
-// For lossy CUE-split tracks when no lossy re-encode is requested (e.g. format=raw, empty,
-// or same-format at >= source bitrate), it uses stream copy (-c:a copy) instead of expanding
-// a lossy source into FLAC.
+// For lossy sources (CUE or single-track timeOffset seeks) when no lossy re-encode is requested
+// (e.g. format=raw, empty, or same-format at >= source bitrate), it uses stream copy (-c:a copy)
+// instead of expanding a lossy source into FLAC.
 func selectStreamProfile(song *db.SongRecord, reqFormat string, maxBitRate int) (muxFormat string, codecArgs []string, contentType string) {
-	if song != nil && song.IsCueTrack && !isLosslessSong(*song) {
+	if song != nil && !isLosslessSong(*song) {
 		sameFmt := reqFormat != "" && strings.EqualFold(reqFormat, song.Suffix)
 		noDownscale := maxBitRate <= 0 || (song.BitRate > 0 && maxBitRate >= song.BitRate)
 		if reqFormat == "" || reqFormat == "raw" || (sameFmt && noDownscale) {

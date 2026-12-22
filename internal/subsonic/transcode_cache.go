@@ -44,12 +44,13 @@ func (g *transcodeFlightGroup) Do(key string, fn func() error) error {
 	g.calls[key] = c
 	g.mu.Unlock()
 
+	defer func() {
+		g.mu.Lock()
+		delete(g.calls, key)
+		g.mu.Unlock()
+		c.wg.Done()
+	}()
 	c.err = fn()
-	c.wg.Done()
-
-	g.mu.Lock()
-	delete(g.calls, key)
-	g.mu.Unlock()
 	return c.err
 }
 
@@ -131,7 +132,16 @@ func (s *Server) ensureTranscodedCacheFile(
 		args = append(args, "-f", outFormat, tmpPath)
 
 		// Decouple build from individual request cancel so rapid Range probes / seeks share one build.
-		ctx, cancel := context.WithTimeout(context.Background(), transcodeBuildTimeout)
+		buildTimeout := transcodeBuildTimeout
+		if effectiveDur > 0 {
+			if scaled := time.Duration(effectiveDur)*time.Second/2 + 60*time.Second; scaled > buildTimeout {
+				if scaled > 10*time.Minute {
+					scaled = 10 * time.Minute
+				}
+				buildTimeout = scaled
+			}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), buildTimeout)
 		defer cancel()
 
 		cmd := exec.CommandContext(ctx, "ffmpeg", args...)
@@ -147,7 +157,7 @@ func (s *Server) ensureTranscodedCacheFile(
 		if err := os.Rename(tmpPath, cachePath); err != nil {
 			return err
 		}
-		go s.pruneTranscodeCache()
+		go s.pruneTranscodeCacheKeep(cachePath)
 		return nil
 	})
 	if err != nil {
@@ -176,6 +186,10 @@ func (s *Server) serveCachedTranscodeFile(w http.ResponseWriter, r *http.Request
 
 // pruneTranscodeCache enforces TranscodeCacheMaxMB by evicting the oldest-accessed files first (LRU).
 func (s *Server) pruneTranscodeCache() {
+	s.pruneTranscodeCacheKeep("")
+}
+
+func (s *Server) pruneTranscodeCacheKeep(keepPath string) {
 	maxMB := s.currentCfg().TranscodeCacheMaxMB
 	dir := strings.TrimSpace(s.currentCfg().TranscodeCacheDir)
 	if maxMB <= 0 || dir == "" {
@@ -225,6 +239,9 @@ func (s *Server) pruneTranscodeCache() {
 	for _, f := range files {
 		if total <= maxBytes {
 			break
+		}
+		if keepPath != "" && f.path == keepPath {
+			continue
 		}
 		if err := os.Remove(f.path); err == nil {
 			total -= f.size

@@ -73,7 +73,7 @@ func (s *Server) handleGetLyricsBySongId(w http.ResponseWriter, r *http.Request)
 //     1. Embedded LYRICS tag from the audio file via ffprobe.
 //     2. External <title>.lrc or <audio_stem>.lrc in the song's directory (case-insensitive).
 func (s *Server) loadLocalAndCachedLyrics(ctx context.Context, song *db.SongRecord) string {
-	if probe, err := scanner.ProbeFile(ctx, song.SourcePath); err == nil && probe != nil {
+	if probe, err := s.probeCache.ProbeFile(ctx, song.SourcePath); err == nil && probe != nil {
 		if song.IsCueTrack {
 			if raw := extractCueTrackLyricsTag(probe, song.TrackNo); raw != "" {
 				return raw
@@ -94,7 +94,7 @@ func (s *Server) loadLocalAndCachedLyrics(ctx context.Context, song *db.SongReco
 }
 
 func (s *Server) loadSongLyrics(ctx context.Context, song *db.SongRecord) string {
-	if probe, err := scanner.ProbeFile(ctx, song.SourcePath); err == nil && probe != nil {
+	if probe, err := s.probeCache.ProbeFile(ctx, song.SourcePath); err == nil && probe != nil {
 		if song.IsCueTrack {
 			if raw := extractCueTrackLyricsTag(probe, song.TrackNo); raw != "" {
 				return raw

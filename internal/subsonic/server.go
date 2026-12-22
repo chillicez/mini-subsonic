@@ -41,6 +41,7 @@ type Server struct {
 	transcodeFlight  transcodeFlightGroup
 	transcodePruneMu sync.Mutex
 	cuePrefetcher    *cuePrefetcher
+	probeCache       *probeCache
 	mux              *http.ServeMux
 
 	coverMu      sync.Mutex
@@ -143,6 +144,7 @@ func NewServer(cfg config.Config, store *db.Store, scanMgr *scanner.Manager) (*S
 		scanMgr:        scanMgr,
 		streamSessions: newStreamSessionTracker(),
 		cuePrefetcher:  newCuePrefetcher(cuePrefetchDebounceDelay),
+		probeCache:     newProbeCache(),
 		mux:            http.NewServeMux(),
 		coverFlights:   make(map[string]*coverCall),
 	}

@@ -240,11 +240,12 @@ func (s *Server) doCoverFlight(cachePath string, fn func() error) error {
 	s.coverFlights[cachePath] = c
 	s.coverMu.Unlock()
 
+	defer func() {
+		s.coverMu.Lock()
+		delete(s.coverFlights, cachePath)
+		s.coverMu.Unlock()
+		close(c.done)
+	}()
 	c.err = fn()
-
-	s.coverMu.Lock()
-	delete(s.coverFlights, cachePath)
-	s.coverMu.Unlock()
-	close(c.done)
 	return c.err
 }
