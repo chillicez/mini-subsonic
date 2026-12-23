@@ -25,6 +25,10 @@ func FindExternalCover(dirPath string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
+	return findExternalCoverInEntries(dirPath, entries)
+}
+
+func findExternalCoverInEntries(dirPath string, entries []os.DirEntry) (string, bool) {
 
 	type candidate struct {
 		priority int

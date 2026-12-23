@@ -395,9 +395,17 @@ func (s *Server) toChild(sg db.SongRecord, coverID string, whitelisted bool) Chi
 		cfg := s.currentCfg()
 		if s.needsLossyCompatTranscode(sg.Suffix) && cfg.TranscodeMode != config.TranscodeAll {
 			c.TranscodedSuffix, c.TranscodedContentType = targetTranscodeType(cfg.TranscodeMpcFormat)
-		} else if sg.IsCueTrack && !isLosslessSong(sg) && cfg.TranscodeMode == config.TranscodeNone {
-			c.TranscodedSuffix = sg.Suffix
-			c.TranscodedContentType = sg.ContentType
+		} else if cfg.TranscodeMode == config.TranscodeNone && needsLosslessDecode(sg.Suffix) {
+			c.TranscodedSuffix = "flac"
+			c.TranscodedContentType = "audio/flac"
+		} else if sg.IsCueTrack && cfg.TranscodeMode == config.TranscodeNone {
+			if isLosslessSong(sg) {
+				c.TranscodedSuffix = "flac"
+				c.TranscodedContentType = "audio/flac"
+			} else {
+				c.TranscodedSuffix = sg.Suffix
+				c.TranscodedContentType = sg.ContentType
+			}
 		} else {
 			c.TranscodedSuffix, c.TranscodedContentType = targetTranscodeType(cfg.TranscodeFormat)
 		}

@@ -348,6 +348,21 @@ func Open(dbPath string) (*Store, error) {
 	return OpenWithUserDB(dbPath, filepath.Join(filepath.Dir(dbPath), "user.db"))
 }
 
+// OpenUserDBOnly opens only user.db without creating or migrating library.db.
+// Used by the `user` CLI subcommand to avoid unnecessary overhead and migration races.
+func OpenUserDBOnly(userDBPath string) (*Store, error) {
+	userDB, err := openSQLite(userDBPath)
+	if err != nil {
+		return nil, fmt.Errorf("open user db: %w", err)
+	}
+	if _, err := userDB.Exec(userSchemaSQL); err != nil {
+		userDB.Close()
+		return nil, fmt.Errorf("migrate user schema: %w", err)
+	}
+	_ = os.Chmod(userDBPath, 0o600)
+	return &Store{UserDB: userDB}, nil
+}
+
 // OpenWithUserDB opens separate SQLite databases for media library metadata and user data.
 func OpenWithUserDB(dbPath, userDBPath string) (*Store, error) {
 	if userDBPath == "" {

@@ -503,12 +503,15 @@ func (s *Store) healUserAlbumIfNeeded(r *userAlbumRow, relDir string, a AlbumRec
 		return
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
-	_, _ = s.UserDB.Exec(`
+	if _, err := s.UserDB.Exec(`
 		UPDATE user_albums SET
 			rel_dir = ?, cover_hash = ?, norm_name = ?, norm_artist = ?,
 			name = ?, artist_name = ?, year = ?, updated_at = ?
 		WHERE album_uid = ?
-	`, relDir, ch, nn, na, a.Name, a.ArtistName, a.Year, now, r.AlbumUID)
+	`, relDir, ch, nn, na, a.Name, a.ArtistName, a.Year, now, r.AlbumUID); err != nil {
+		slog.Warn("user_albums self-heal update failed", "album_uid", r.AlbumUID, "rel_dir", relDir, "err", err)
+		return
+	}
 	r.RelDir = relDir
 	r.CoverHash = ch
 	r.NormName = nn
@@ -600,8 +603,11 @@ func (s *Store) resolveArtistUIDWithIndex(idx map[string]*userArtistRow, a Artis
 	if r, ok := idx[nn]; ok {
 		if r.Name != a.Name {
 			now := time.Now().UTC().Format(time.RFC3339)
-			_, _ = s.UserDB.Exec(`UPDATE user_artists SET name = ?, updated_at = ? WHERE artist_uid = ?`, a.Name, now, r.ArtistUID)
-			r.Name = a.Name
+			if _, err := s.UserDB.Exec(`UPDATE user_artists SET name = ?, updated_at = ? WHERE artist_uid = ?`, a.Name, now, r.ArtistUID); err != nil {
+				slog.Warn("user_artists self-heal update failed", "artist_uid", r.ArtistUID, "name", a.Name, "err", err)
+			} else {
+				r.Name = a.Name
+			}
 		}
 		return r.ArtistUID, nil
 	}

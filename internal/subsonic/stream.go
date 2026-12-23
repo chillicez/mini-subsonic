@@ -150,7 +150,8 @@ func (s *Server) policyTranscodeTarget(song db.SongRecord) (format string, bitRa
 			if isLosslessSong(song) {
 				return "flac", 0
 			}
-			return "mp3", song.BitRate
+			// Lossy CUE track under mode=none: stream-copy source format (no re-encode).
+			return "", 0
 		}
 	}
 	return s.currentCfg().TranscodeFormat, s.currentCfg().TranscodeBitRate
@@ -258,9 +259,9 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			} else if !explicitClientParams && song.IsCueTrack && !isLosslessSong(*song) {
-				// Lossy CUE mix under lossless-only mode: slice as MP3 preserving source bitrate.
-				reqFormat = "mp3"
-				maxBitRate = song.BitRate
+				// Lossy CUE mix under lossless-only/none mode: stream-copy source format.
+				reqFormat = ""
+				maxBitRate = 0
 			}
 		} else {
 			if isMpc && (!explicitClientParams || reqFormat == "" || reqFormat == "raw") {
@@ -270,8 +271,9 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 				if isLosslessSong(*song) {
 					reqFormat = "flac"
 				} else {
-					reqFormat = "mp3"
-					maxBitRate = song.BitRate
+					// Lossy CUE mix on LAN: stream-copy source format (no forced mp3 re-encode).
+					reqFormat = ""
+					maxBitRate = 0
 				}
 			}
 		}
@@ -483,14 +485,20 @@ func (s *Server) streamWithFFmpeg(w http.ResponseWriter, r *http.Request, song *
 	if outFormat == "mp4" && !useCachePipeSafe(timeOffset, s.currentCfg().TranscodeCacheDir, s.currentCfg().TranscodeCacheMaxMB) {
 		codecArgs = replaceFaststartForPipe(codecArgs)
 	}
-	etag := transcodeStreamETag(song, outFormat, maxBitRate)
+	// Normalize effective cache/ETag bitrate to 0 for stream-copy and lossless outputs
+	// so identical lossy CUE slices never duplicate across different client maxBitRate values.
+	cacheBR := maxBitRate
+	if isStreamCopyArgs(codecArgs) || outFormat == "flac" {
+		cacheBR = 0
+	}
+	etag := transcodeStreamETag(song, outFormat, cacheBR)
 
-	useCache := timeOffset == 0 && strings.TrimSpace(s.currentCfg().TranscodeCacheDir) != "" && s.currentCfg().TranscodeCacheMaxMB > 0
+	useCache := useCachePipeSafe(timeOffset, s.currentCfg().TranscodeCacheDir, s.currentCfg().TranscodeCacheMaxMB)
 
 	// HEAD requests only probe headers; if cached file exists, serve exact Content-Length & Accept-Ranges: bytes.
 	if r.Method == http.MethodHead {
 		if useCache {
-			if cp := s.transcodeCachePath(song, outFormat, maxBitRate); cp != "" {
+			if cp := s.transcodeCachePath(song, outFormat, cacheBR); cp != "" {
 				if s.serveCachedTranscodeFile(w, r, cp, contentType, etag) {
 					return
 				}
@@ -518,7 +526,7 @@ func (s *Server) streamWithFFmpeg(w http.ResponseWriter, r *http.Request, song *
 	// File-backed transcode/CUE cache: enables exact Content-Length, Accept-Ranges: bytes (206),
 	// and full seekbar support in Android ExoPlayer (Symfonium / SubsonicPlayer).
 	if useCache {
-		cachePath, cacheHit, err := s.ensureTranscodedCacheFile(song, outFormat, codecArgs, maxBitRate, effectiveStart, effectiveDur)
+		cachePath, cacheHit, err := s.ensureTranscodedCacheFile(song, outFormat, codecArgs, cacheBR, effectiveStart, effectiveDur)
 		if err == nil {
 			slog.Info("user playback",
 				"user", user,
@@ -620,14 +628,27 @@ func (s *Server) streamWithFFmpeg(w http.ResponseWriter, r *http.Request, song *
 	}
 }
 
-func isDisallowedLossyTarget(reqFormat string, isMpcCompat bool) bool {
-	switch strings.ToLower(strings.TrimSpace(reqFormat)) {
-	case "flac", "wav", "alac", "aiff", "ape", "tak", "wv", "tta":
-		return true
-	case "mpc":
-		return isMpcCompat
-	default:
+func isStreamCopyArgs(args []string) bool {
+	for i := 0; i < len(args)-1; i++ {
+		if args[i] == "-c:a" && args[i+1] == "copy" {
+			return true
+		}
+	}
+	return false
+}
+
+// isDisallowedLossyTarget rejects lossless and unknown/unsupported targets (e.g. flac, wav, ogg, wma,
+// mpc) for lossy source files so they never fall through to FLAC.
+func isDisallowedLossyTarget(reqFormat string, _ bool) bool {
+	f := strings.ToLower(strings.TrimSpace(reqFormat))
+	if f == "" || f == "raw" {
 		return false
+	}
+	switch f {
+	case "mp3", "opus", "aac", "m4a":
+		return false
+	default:
+		return true
 	}
 }
 

@@ -1211,13 +1211,13 @@ func TestCueNextTrackPrefetchDebounceAndCancel(t *testing.T) {
 	// 1. Prime T1 cache from start (bytes=0-) -> must NOT prefetch T2
 	_ = doRange(t1, "bytes=0-1023")
 	time.Sleep(180 * time.Millisecond)
-	t2Path := filepath.Join(txDir, "fp_pref_t2_mp3_192.mp3")
+	t2Path := filepath.Join(txDir, "fp_pref_t2_mp3_0.mp3")
 	if _, err := os.Stat(t2Path); err == nil {
 		t.Fatalf("bytes=0- should NOT trigger T2 prefetch")
 	}
 
 	// 2. Seek into last 20s of T1 (80% of file size) -> after 100ms debounce, T2 MUST be prefetched!
-	t1Path := filepath.Join(txDir, "fp_pref_t1_mp3_192.mp3")
+	t1Path := filepath.Join(txDir, "fp_pref_t1_mp3_0.mp3")
 	st1, err := os.Stat(t1Path)
 	if err != nil {
 		t.Fatalf("expected T1 cache file: %v", err)
@@ -1242,7 +1242,7 @@ func TestCueNextTrackPrefetchDebounceAndCancel(t *testing.T) {
 	_ = doRange(t2, fmt.Sprintf("bytes=%d-", tailOff2))
 	_ = doRange(otherID, "bytes=0-")
 	time.Sleep(250 * time.Millisecond)
-	t3Path := filepath.Join(txDir, "fp_pref_t3_mp3_192.mp3")
+	t3Path := filepath.Join(txDir, "fp_pref_t3_mp3_0.mp3")
 	if _, err := os.Stat(t3Path); err == nil {
 		t.Fatalf("expected T3 prefetch to be canceled when client requested another song")
 	}
@@ -1597,5 +1597,89 @@ func TestServerReloadAppliesLowRiskOnly(t *testing.T) {
 	}
 	if got.LogLevel != "debug" {
 		t.Fatalf("log field should reload: got level=%q", got.LogLevel)
+	}
+}
+
+func TestLossyUnsupportedTargetsAndCueConsistency(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := db.Open(filepath.Join(tmp, "library.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	mp3Path := filepath.Join(tmp, "high320.mp3")
+	m4aCuePath := filepath.Join(tmp, "mix.m4a")
+	flacCuePath := filepath.Join(tmp, "disc.flac")
+	_ = os.WriteFile(mp3Path, []byte("mp3-stub"), 0o644)
+	_ = os.WriteFile(m4aCuePath, []byte("m4a-stub"), 0o644)
+	_ = os.WriteFile(flacCuePath, []byte("flac-stub"), 0o644)
+
+	tx, _ := store.DB.Begin()
+	artID, _ := db.UpsertArtist(tx, "Art")
+	albID, _ := db.UpsertAlbum(tx, db.AlbumRecord{ArtistID: artID, Name: "Alb", ArtistName: "Art", DirPath: tmp, SongCount: 3})
+	mp3ID, _ := db.UpsertSong(tx, db.SongRecord{AlbumID: albID, ArtistID: artID, SourcePath: mp3Path, TrackNo: 1, DiscNo: 1, Title: "MP3-320", Artist: "Art", Album: "Alb", DurationSec: 60, Suffix: "mp3", ContentType: "audio/mpeg", BitRate: 320, ContentFP: "fp_reg_mp3"})
+	m4aCueID, _ := db.UpsertSong(tx, db.SongRecord{AlbumID: albID, ArtistID: artID, SourcePath: m4aCuePath, CueIndex: 1, TrackNo: 2, DiscNo: 1, Title: "M4A-CUE", Artist: "Art", Album: "Alb", StartSec: 0, DurationSec: 60, IsCueTrack: true, Suffix: "m4a", ContentType: "audio/mp4", BitRate: 320, ContentFP: "fp_reg_m4a_cue"})
+	flacCueID, _ := db.UpsertSong(tx, db.SongRecord{AlbumID: albID, ArtistID: artID, SourcePath: flacCuePath, CueIndex: 1, TrackNo: 3, DiscNo: 1, Title: "FLAC-CUE", Artist: "Art", Album: "Alb", StartSec: 0, DurationSec: 60, IsCueTrack: true, Suffix: "flac", ContentType: "audio/flac", BitRate: 900, ContentFP: "fp_reg_flac_cue"})
+	_ = tx.Commit()
+	seedTestUsers(t, store, "u")
+
+	doHead := func(cfg config.Config, query, remoteIP string) *httptest.ResponseRecorder {
+		srv, err := NewServer(cfg, store, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodHead, "/rest/stream.view?u=u&v=1.16.1&c=c&"+query, nil)
+		req.RemoteAddr = remoteIP + ":5000"
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	cfg := config.Default()
+	cfg.MediaRoot = tmp
+	cfg.CoverCacheDir = filepath.Join(tmp, "covers")
+	cfg.TranscodeCacheDir = filepath.Join(tmp, "transcode")
+	cfg.TranscodeWhitelist = "127.0.0.1"
+	cfg.TranscodeMode = config.TranscodeLossless
+	cfg.TranscodeFormat = "opus"
+	cfg.TranscodeBitRate = 128
+
+	// N-P0-3: lossy source requesting format=ogg/wma/mpc (with or without timeOffset) must NOT fall through to FLAC.
+	for _, fmtVal := range []string{"ogg", "wma", "mpc"} {
+		rec := doHead(cfg, fmt.Sprintf("id=%d&format=%s", mp3ID, fmtVal), "127.0.0.1")
+		if rec.Header().Get("Content-Type") == "audio/flac" {
+			t.Fatalf("lossy mp3 with format=%s must not transcode to FLAC", fmtVal)
+		}
+		recOff := doHead(cfg, fmt.Sprintf("id=%d&format=%s&timeOffset=10", mp3ID, fmtVal), "127.0.0.1")
+		if recOff.Header().Get("Content-Type") == "audio/flac" {
+			t.Fatalf("lossy mp3 with format=%s&timeOffset=10 must not transcode to FLAC", fmtVal)
+		}
+	}
+
+	// N-P0-4: m4a 320k CUE track on LAN stream-copies m4a (audio/mp4) and matches toChild.
+	srvLAN, _ := NewServer(cfg, store, nil)
+	m4aSong, _ := store.GetSongByID(m4aCueID)
+	childM4A := srvLAN.toChild(*m4aSong, "", true)
+	recM4A := doHead(cfg, fmt.Sprintf("id=%d", m4aCueID), "127.0.0.1")
+	if childM4A.TranscodedSuffix != "m4a" || childM4A.TranscodedContentType != "audio/mp4" {
+		t.Fatalf("m4a CUE toChild want m4a/audio/mp4, got %s/%s", childM4A.TranscodedSuffix, childM4A.TranscodedContentType)
+	}
+	if recM4A.Header().Get("Content-Type") != "audio/mp4" {
+		t.Fatalf("m4a CUE stream on LAN want audio/mp4 stream-copy, got %s", recM4A.Header().Get("Content-Type"))
+	}
+
+	// N-P0-2: non-whitelisted mode=none lossless CUE advertises flac (not global opus) and streams flac.
+	cfgNone := cfg
+	cfgNone.TranscodeMode = config.TranscodeNone
+	srvNone, _ := NewServer(cfgNone, store, nil)
+	flacSong, _ := store.GetSongByID(flacCueID)
+	childFlac := srvNone.toChild(*flacSong, "", false)
+	recFlac := doHead(cfgNone, fmt.Sprintf("id=%d", flacCueID), "203.0.113.10")
+	if childFlac.TranscodedSuffix != "flac" || childFlac.TranscodedContentType != "audio/flac" {
+		t.Fatalf("mode=none lossless CUE toChild want flac/audio/flac, got %s/%s", childFlac.TranscodedSuffix, childFlac.TranscodedContentType)
+	}
+	if recFlac.Header().Get("Content-Type") != "audio/flac" {
+		t.Fatalf("mode=none lossless CUE stream want audio/flac, got %s", recFlac.Header().Get("Content-Type"))
 	}
 }

@@ -28,7 +28,7 @@ level = "info"
 
 [storage]
 # [restart] [Docker ignored] All storage paths below are ignored in Docker mode.
-# In Docker mode, mount /config, /data, /cache, /logs and set MINI_SUBSONIC_MEDIA_ROOT in compose.yml.
+# In Docker mode, mount /music:ro, /config, /data, /cache, /logs in compose.yml.
 root = "/srv/music"
 read_only = true
 config_dir = "/var/lib/mini-subsonic/config"

@@ -113,27 +113,34 @@ func detectTakCodecType(path string) (int, bool) {
 	return int(hdr[8] & 0x3f), true
 }
 
-// dirSidecarSignature fingerprints a directory's external cover file and any .cue files
-// by name/mtime/size so in-place replacements trigger an incremental rescan.
-func dirSidecarSignature(dir, coverPath string) string {
+// inspectDirSidecars reads a directory ONCE to find its preferred external cover file
+// and compute a combined mtime+size signature for the cover and any .cue sidecars.
+func inspectDirSidecars(dir string) (coverPath string, sig string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", ""
+	}
+	coverPath, _ = findExternalCoverInEntries(dir, entries)
+	var cueEntries []os.DirEntry
+	for _, e := range entries {
+		if !e.IsDir() && strings.EqualFold(filepath.Ext(e.Name()), ".cue") {
+			cueEntries = append(cueEntries, e)
+		}
+	}
+
 	var sb strings.Builder
 	if coverPath != "" {
 		if st, err := os.Stat(coverPath); err == nil {
 			fmt.Fprintf(&sb, "c:%s:%d:%d;", filepath.Base(coverPath), st.ModTime().Unix(), st.Size())
 		}
 	}
-	entries, err := os.ReadDir(dir)
-	if err == nil {
-		for _, e := range entries {
-			if e.IsDir() || !strings.EqualFold(filepath.Ext(e.Name()), ".cue") {
-				continue
-			}
-			if info, err := e.Info(); err == nil {
-				fmt.Fprintf(&sb, "q:%s:%d:%d;", e.Name(), info.ModTime().Unix(), info.Size())
-			}
+	sort.Slice(cueEntries, func(i, j int) bool { return cueEntries[i].Name() < cueEntries[j].Name() })
+	for _, e := range cueEntries {
+		if info, err := e.Info(); err == nil {
+			fmt.Fprintf(&sb, "q:%s:%d:%d;", e.Name(), info.ModTime().Unix(), info.Size())
 		}
 	}
-	return sb.String()
+	return coverPath, sb.String()
 }
 
 func probeWorkers() int {
@@ -289,6 +296,8 @@ func FullScan(store *db.Store, mediaRoot string, opts ScanOptions) (*ScanSummary
 	nextSigs := make(map[string]string, len(dirs))
 
 	// 2. Classify directories: unchanged ones keep their rows, changed ones become probe jobs.
+	// Use a single os.ReadDir per directory to find both external cover and .cue sidecar signatures.
+	sigsChanged := false
 	var jobs []dirJob
 	for _, dir := range dirs {
 		paths := dirFiles[dir]
@@ -320,9 +329,11 @@ func FullScan(store *db.Store, mediaRoot string, opts ScanOptions) (*ScanSummary
 				}
 			}
 		}
-		cover, _ := FindExternalCover(dir)
-		sig := dirSidecarSignature(dir, cover)
+		cover, sig := inspectDirSidecars(dir)
 		nextSigs[dir] = sig
+		if prevSig, ok := prevSigs[dir]; !ok || prevSig != sig {
+			sigsChanged = true
+		}
 		if !dirty {
 			if cover != storedCovers[dir] {
 				dirty = true
@@ -438,6 +449,16 @@ func FullScan(store *db.Store, mediaRoot string, opts ScanOptions) (*ScanSummary
 			return nil, fmt.Errorf("commit prune tx: %w", err)
 		}
 		summary.DeletedSongs = deleted
+	} else if sigsChanged || len(prevSigs) != len(nextSigs) {
+		// Persist sidecar signature baseline even on clean incremental scans so future
+		// in-place cover.jpg or external .cue replacements are detected reliably.
+		sigTx, err := store.DB.Begin()
+		if err == nil {
+			if b, mErr := json.Marshal(nextSigs); mErr == nil {
+				_ = db.SetMeta(sigTx, metaDirSidecarSigs, string(b))
+			}
+			_ = sigTx.Commit()
+		}
 	}
 
 	albums, err := store.ListAlbums()

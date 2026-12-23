@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.10.2 (2026-12-23)
+
+### 中文
+- **增量扫描修复与 I/O 优化**：
+  - 合并每目录外部封面检测与 `.cue` 签名为单次 `os.ReadDir`（消除 `0.10.1` 的双倍 `ReadDir` 回归）。
+  - 即使本次扫描无脏目录（`needsPrune=false`），只要 `dir_sidecar_sigs` 签名基线变化也立即写回 `library.db`，确保同名替换 `cover.jpg` 和修改外置 `.cue` 检测始终生效。
+- **播放与转码一致性修复**：
+  - 统一 `toChild` 与 `handleStream` / `policyTranscodeTarget` 决策：有损 CUE 分轨在无需重编码时统一按源格式流复制（不再硬编码转 `mp3`），`mode=none` 下无损 CUE 与 `.tak`/`.ape`/`.tta` 统一返回 `flac`。
+  - 强化 `isDisallowedLossyTarget`：对有损源拦截除 `""` / `raw` / `mp3` / `opus` / `aac` / `m4a` 外的一切目标格式（含 `ogg` / `wma` / `mpc`，覆盖 `timeOffset > 0` 场景），彻底杜绝落入 FLAC。
+  - 流复制（`-c:a copy`）与无损输出统一将缓存键与 `ETag` 中的码率归零（同步对齐 CUE 预缓存），消除重复缓存文件。
+- **下载、PID、CLI 与缓存健壮性**：
+  - `download` `HEAD` 同时检查外置 `.lrc` 与 `/cache/lyrics` 缓存歌词，命中可 remux 格式时不再承诺原文件 `Content-Length`。
+  - `serve` 改为先 `net.Listen` 绑定端口成功后再写 PID 文件，退出时仅当文件内容仍等于自身 PID 才清理。
+  - `user` 子命令改用 `db.OpenUserDBOnly`，不再创建或触碰 `library.db`；`user passwd` 强制要求 `-password` 或 `-clear` 二选一，防止静默清空密码。
+  - `probeCache` 增加未命中 singleflight 去重（配合 `context.WithoutCancel`）并将容量提升至 `1024`。
+  - `healUserAlbumIfNeeded` 与 `resolveArtistUIDWithIndex` 补齐失败日志，不再静默吞错。
+  - 修正 `config/config.example.toml` Docker `/music:ro` 挂载注释，统一 `ServerVersion` 为 `0.10.2`。
+- **回归测试**：
+  - 新增 `TestLossyUnsupportedTargetsAndCueConsistency` 回归用例，并同步更新 `TestCueNextTrackPrefetchDebounceAndCancel` 预期缓存文件名。
+
+### English
+- **Incremental Scanner Fixes & I/O Reduction**:
+  - Merged per-directory external cover discovery and `.cue` sidecar checks into a single `os.ReadDir` call.
+  - Persisted `dir_sidecar_sigs` baseline even on clean incremental scans (`needsPrune=false`) so future in-place `cover.jpg` or external `.cue` edits are always detected.
+- **Stream & `toChild` Consistency**:
+  - Unified `toChild` and `handleStream` / `policyTranscodeTarget` decisions: lossy CUE tracks stream-copy their source format instead of forcing `mp3`, and `mode=none` advertises/streams `flac` for lossless CUE and `.tak`/`.ape`/`.tta`.
+  - Tightened `isDisallowedLossyTarget` to reject all non-lossy/unsupported targets on lossy sources (including `ogg`, `wma`, `mpc`, even with `timeOffset > 0`).
+  - Normalized cache key and `ETag` bitrate to `0` for stream-copy and lossless outputs (including CUE next-track prefetch) to eliminate duplicate cache files.
+- **Download, PID, CLI & Cache Hardening**:
+  - `download` `HEAD` now checks both external `.lrc` and `/cache/lyrics` before advertising original `Content-Length`.
+  - Bound `net.Listen` before writing the PID file and only remove the PID file on exit if it still matches the current PID.
+  - Switched `user` CLI commands to `db.OpenUserDBOnly` (never touches `library.db`) and required `-password` or `-clear` on `user passwd`.
+  - Added singleflight deduplication (`context.WithoutCancel`) to `probeCache` and bumped capacity to `1024`.
+  - Added error logging to `healUserAlbumIfNeeded` and `resolveArtistUIDWithIndex`.
+  - Aligned `config/config.example.toml` Docker `/music:ro` comment and bumped `ServerVersion` to `0.10.2`.
+- **Tests**:
+  - Added `TestLossyUnsupportedTargetsAndCueConsistency` and updated `TestCueNextTrackPrefetchDebounceAndCancel` for normalized copy cache keys.
+
+---
+
 ## 0.10.1 (2026-12-23)
 
 ### 中文

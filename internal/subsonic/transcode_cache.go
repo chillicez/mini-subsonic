@@ -418,7 +418,11 @@ func (s *Server) maybeScheduleNextCuePrefetch(r *http.Request, user, client stri
 			return
 		}
 		nextOutFormat, nextCodecArgs, _ := selectStreamProfile(nextSong, reqFormat, maxBitRate)
-		nextCachePath := s.transcodeCachePath(nextSong, nextOutFormat, maxBitRate)
+		nextCacheBR := maxBitRate
+		if isStreamCopyArgs(nextCodecArgs) || nextOutFormat == "flac" {
+			nextCacheBR = 0
+		}
+		nextCachePath := s.transcodeCachePath(nextSong, nextOutFormat, nextCacheBR)
 		if nextCachePath == "" {
 			return
 		}

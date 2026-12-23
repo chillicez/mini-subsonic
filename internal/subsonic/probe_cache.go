@@ -8,7 +8,7 @@ import (
 	"mini-subsonic/internal/scanner"
 )
 
-const probeCacheMaxEntries = 256
+const probeCacheMaxEntries = 1024
 
 type probeCacheKey struct {
 	path  string
@@ -21,15 +21,23 @@ type probeCacheEntry struct {
 	seq uint64
 }
 
+type probeFlightCall struct {
+	wg  sync.WaitGroup
+	res *scanner.ProbeResult
+	err error
+}
+
 type probeCache struct {
 	mu      sync.Mutex
 	entries map[probeCacheKey]probeCacheEntry
+	flights map[probeCacheKey]*probeFlightCall
 	seq     uint64
 }
 
 func newProbeCache() *probeCache {
 	return &probeCache{
 		entries: make(map[probeCacheKey]probeCacheEntry),
+		flights: make(map[probeCacheKey]*probeFlightCall),
 	}
 }
 
@@ -51,15 +59,31 @@ func (pc *probeCache) ProbeFile(ctx context.Context, path string) (*scanner.Prob
 		pc.mu.Unlock()
 		return e.res, nil
 	}
+	if fc, ok := pc.flights[key]; ok {
+		pc.mu.Unlock()
+		fc.wg.Wait()
+		return fc.res, fc.err
+	}
+	fc := &probeFlightCall{}
+	fc.wg.Add(1)
+	pc.flights[key] = fc
 	pc.mu.Unlock()
 
-	res, err := scanner.ProbeFile(ctx, path)
+	defer func() {
+		pc.mu.Lock()
+		delete(pc.flights, key)
+		pc.mu.Unlock()
+		fc.wg.Done()
+	}()
+
+	res, err := scanner.ProbeFile(context.WithoutCancel(ctx), path)
+	fc.res = res
+	fc.err = err
 	if err != nil || res == nil {
 		return res, err
 	}
 
 	pc.mu.Lock()
-	defer pc.mu.Unlock()
 	if len(pc.entries) >= probeCacheMaxEntries {
 		var oldestKey probeCacheKey
 		var oldestSeq uint64
@@ -77,5 +101,6 @@ func (pc *probeCache) ProbeFile(ctx context.Context, path string) (*scanner.Prob
 	}
 	pc.seq++
 	pc.entries[key] = probeCacheEntry{res: res, seq: pc.seq}
+	pc.mu.Unlock()
 	return res, nil
 }

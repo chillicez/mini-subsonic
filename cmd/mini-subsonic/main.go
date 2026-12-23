@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -184,12 +185,26 @@ func runServe(args []string) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	// Bind the TCP listener BEFORE writing the PID file so a second conflicting instance
+	// never overwrites a live server's PID or leaves behind a stale PID file.
+	ln, err := net.Listen("tcp", cfg.Listen)
+	if err != nil {
+		slog.Error("http listen failed", "listen", cfg.Listen, "err", err)
+		os.Exit(1)
+	}
+	defer ln.Close()
+
 	pidPath := defaultPIDPath(cfg.DBPath)
+	myPID := strconv.Itoa(os.Getpid())
 	if err := os.MkdirAll(filepath.Dir(pidPath), 0o755); err == nil {
-		if err := os.WriteFile(pidPath, []byte(strconv.Itoa(os.Getpid())+"\n"), 0o644); err != nil {
+		if err := os.WriteFile(pidPath, []byte(myPID+"\n"), 0o644); err != nil {
 			slog.Warn("write pid file failed", "path", pidPath, "err", err)
 		} else {
-			defer os.Remove(pidPath)
+			defer func() {
+				if raw, rErr := os.ReadFile(pidPath); rErr == nil && strings.TrimSpace(string(raw)) == myPID {
+					_ = os.Remove(pidPath)
+				}
+			}()
 		}
 	}
 
@@ -260,7 +275,7 @@ func runServe(args []string) {
 		"lossy_cue_min_minutes", cfg.LossyCueMinMinutes,
 	)
 
-	if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	if err := httpServer.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		slog.Error("http server exited with error", "err", err)
 		os.Exit(1)
 	}
@@ -320,9 +335,16 @@ func runUser(args []string) {
 	cfgPath := fs.String("config", "", "Path to config.toml (optional)")
 	dockerMode := fs.Bool("docker", false, "Docker mode: use container /data/user.db and /config/config.toml")
 	dbPath := fs.String("db", "", "Override library.db path (user.db sits alongside it)")
-	password := fs.String("password", "", "Password for user (empty string enables passwordless LAN/VPN login)")
+	password := fs.String("password", "", "Password for user (empty string enables passwordless LAN/VPN login on add)")
+	clearPwd := fs.Bool("clear", false, "On passwd: explicitly clear the user's password to make it passwordless")
 	purge := fs.Bool("purge", false, "On remove: also delete all playlists, stars, ratings, bookmarks, stats, and queue for this user")
 	_ = fs.Parse(args[1:])
+	passwordSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "password" {
+			passwordSet = true
+		}
+	})
 
 	// Support flags both before and after the positional username.
 	rest := fs.Args()
@@ -331,6 +353,11 @@ func runUser(args []string) {
 		username = strings.TrimSpace(rest[0])
 		if len(rest) > 1 {
 			_ = fs.Parse(rest[1:])
+			fs.Visit(func(f *flag.Flag) {
+				if f.Name == "password" {
+					passwordSet = true
+				}
+			})
 		}
 	}
 
@@ -345,7 +372,8 @@ func runUser(args []string) {
 		cfg.UserDBPath = filepath.Join(filepath.Dir(*dbPath), "user.db")
 	}
 
-	store, err := db.OpenWithUserDB(cfg.DBPath, cfg.EffectiveUserDBPath())
+	// Open ONLY user.db so `user` CLI commands never create/touch library.db or race legacy migrations.
+	store, err := db.OpenUserDBOnly(cfg.EffectiveUserDBPath())
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "open db: %v\n", err)
 		os.Exit(1)
@@ -387,14 +415,22 @@ func runUser(args []string) {
 		}
 	case "passwd":
 		if username == "" {
-			fmt.Fprintln(os.Stderr, "Usage: mini-subsonic user passwd <username> [-password <pwd>]")
+			fmt.Fprintln(os.Stderr, "Usage: mini-subsonic user passwd <username> (-password <pwd> | -clear)")
 			os.Exit(2)
 		}
-		if err := store.SetUserPassword(username, *password); err != nil {
+		if !passwordSet && !*clearPwd {
+			fmt.Fprintln(os.Stderr, "error: passwd requires either -password <pwd> or -clear (refusing to silently clear password)")
+			os.Exit(2)
+		}
+		newPwd := *password
+		if *clearPwd {
+			newPwd = ""
+		}
+		if err := store.SetUserPassword(username, newPwd); err != nil {
 			fmt.Fprintf(os.Stderr, "update password: %v\n", err)
 			os.Exit(1)
 		}
-		if *password == "" {
+		if newPwd == "" {
 			fmt.Printf("Cleared password for user %q (now passwordless; effective immediately)\n", username)
 		} else {
 			fmt.Printf("Updated password for user %q (effective immediately)\n", username)
