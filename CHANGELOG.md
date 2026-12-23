@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.10.3 (2026-12-23)
+
+### 中文
+- **无损整轨外置 CUE 时长阈值与增强匹配规则**：
+  - 新增 `media.lossless_cue_min_minutes`（环境变量 `MINI_SUBSONIC_LOSSLESS_CUE_MIN_MINUTES`，默认 `12` 分钟，`0` 关闭）：开启 `read_external_cue=true` 后，即使无损整轨文件本身带有非空/乱码垃圾 `title` 标签，只要时长 ≥ 阈值也会自动匹配多曲目外置 `.cue` 拆轨。
+  - 外置 `.cue` 匹配优先级调整为：先 `<filename>.cue`（如 `CDImage.ape.cue`）再 `<stem>.cue`（如 `CDImage.cue`）；`FILE` 目标先精确匹配 `<filename>`，均未命中时再允许匹配原始 `<stem>.wav`（如 `CDImage.wav`，大小写不敏感）。若两者均不匹配则放弃。
+  - `scanFingerprint` 纳入 `losslesscue=<N>`，升级后下次扫描自动重扫修复相关整轨（如带垃圾路径标签的 `CDImage.ape`）。
+- **忽略未知艺术家曲目的播放统计**：
+  - 艺术家标签为空或为 `Unknown Artist` / `Unkown Artist` / `Unknown`（不区分大小写）的歌曲与 CUE 分轨仍正常入库与播放，但 `/rest/scrobble` 上报的播放统计将被忽略（仍返回 `ok`）。
+
+### English
+- **Lossless External CUE Threshold & Enhanced Matching**:
+  - Added `media.lossless_cue_min_minutes` (env `MINI_SUBSONIC_LOSSLESS_CUE_MIN_MINUTES`, default `12` minutes; `0` disables): when `read_external_cue=true`, tagged lossless images meeting the duration threshold (including images with junk/garbled `title` tags) also match multi-track external `.cue` files.
+  - Updated external `.cue` lookup order: `<filename>.cue` (e.g. `CDImage.ape.cue`) then `<stem>.cue` (e.g. `CDImage.cue`), matching `FILE` against `<filename>` first and falling back to `<stem>.wav` (e.g. `CDImage.wav`, case-insensitive). Rejects if neither matches.
+  - Included `losslesscue=<N>` in `scanFingerprint` so existing libraries automatically re-probe on the next scan.
+- **Ignore Play Stats for Unknown Artists**:
+  - Tracks and CUE splits with empty or placeholder artist tags (`Unknown Artist` / `Unkown Artist` / `Unknown`, case-insensitive) remain indexed and playable, while `/rest/scrobble` submissions for them are ignored (returning `ok`).
+
+---
+
 ## 0.10.2 (2026-12-23)
 
 ### 中文

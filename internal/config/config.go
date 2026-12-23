@@ -29,6 +29,7 @@ type Config struct {
 	EmbeddedCueFormats   string
 	ReadExternalCue      bool
 	LossyCueMinMinutes   int
+	LosslessCueMinMinutes int
 	DBPath               string
 	UserDBPath           string
 	CoverCacheDir        string
@@ -65,6 +66,7 @@ func Default() Config {
 		EmbeddedCueFormats:   "tak,flac,wv",
 		ReadExternalCue:      false,
 		LossyCueMinMinutes:   30,
+		LosslessCueMinMinutes: 12,
 		DBPath:               filepath.Join(base, "data", "library.db"),
 		UserDBPath:           filepath.Join(base, "data", "user.db"),
 		CoverCacheDir:        filepath.Join(base, "cache", "covers"),
@@ -186,6 +188,10 @@ func LoadWithOptions(path string, dockerMode bool) (Config, error) {
 				case "media.lossy_cue_min_minutes":
 					if n, err := strconv.Atoi(val); err == nil && n >= 0 {
 						cfg.LossyCueMinMinutes = n
+					}
+				case "media.lossless_cue_min_minutes":
+					if n, err := strconv.Atoi(val); err == nil && n >= 0 {
+						cfg.LosslessCueMinMinutes = n
 					}
 				case "storage.config_dir":
 					if val != "" {
@@ -334,6 +340,11 @@ func applyEnv(cfg *Config) {
 	if v, ok := os.LookupEnv("MINI_SUBSONIC_LOSSY_CUE_MIN_MINUTES"); ok {
 		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n >= 0 {
 			cfg.LossyCueMinMinutes = n
+		}
+	}
+	if v, ok := os.LookupEnv("MINI_SUBSONIC_LOSSLESS_CUE_MIN_MINUTES"); ok {
+		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n >= 0 {
+			cfg.LosslessCueMinMinutes = n
 		}
 	}
 	if v := strings.TrimSpace(os.Getenv("MINI_SUBSONIC_DB_PATH")); v != "" {

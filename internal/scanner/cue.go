@@ -349,16 +349,19 @@ func ParseExternalCueForFile(cuePath, targetAudioFilename string, totalDurationS
 	return sheet, true, nil
 }
 
-// findMatchingExternalCue looks for an external CUE matching an untagged lossless audio file
+// findMatchingExternalCue looks for an external CUE matching an audio file
 // in strict priority order:
-//  1. <stem>.cue (e.g. image.cue for image.tak)
-//  2. <filename>.cue (e.g. image.tak.cue for image.tak)
+//  1. <filename>.cue (e.g. CDImage.ape.cue) matching <filename>
+//  2. <stem>.cue (e.g. CDImage.cue) matching <filename>
+//  3. <filename>.cue or <stem>.cue matching original <stem>.wav (e.g. CDImage.wav)
 //
-// Case-insensitive filename lookup in the same directory; verifies FILE target matches <filename>.
+// Case-insensitive filename lookup in the same directory; fails if the CUE points to neither
+// <filename> nor <stem>.wav.
 func findMatchingExternalCue(audioPath string, totalDurationSec float64) (string, *CueSheet, bool) {
 	dir := filepath.Dir(audioPath)
 	base := filepath.Base(audioPath)
 	stem := strings.TrimSuffix(base, filepath.Ext(base))
+	wavTarget := stem + ".wav"
 
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -376,21 +379,27 @@ func findMatchingExternalCue(audioPath string, totalDurationSec float64) (string
 	}
 
 	candidates := []string{
-		strings.ToLower(stem + ".cue"),
 		strings.ToLower(base + ".cue"),
+		strings.ToLower(stem + ".cue"),
 	}
-	for _, cand := range candidates {
-		cueFile, exists := byLower[cand]
-		if !exists {
-			continue
-		}
-		sheet, matched, err := ParseExternalCueForFile(cueFile, base, totalDurationSec)
-		if err != nil {
-			slog.Error("external CUE parse error", "audio_path", audioPath, "cue_path", cueFile, "err", err)
-			continue
-		}
-		if matched && sheet != nil {
-			return cueFile, sheet, true
+	targets := []string{base}
+	if !strings.EqualFold(base, wavTarget) {
+		targets = append(targets, wavTarget)
+	}
+	for _, target := range targets {
+		for _, cand := range candidates {
+			cueFile, exists := byLower[cand]
+			if !exists {
+				continue
+			}
+			sheet, matched, err := ParseExternalCueForFile(cueFile, target, totalDurationSec)
+			if err != nil {
+				slog.Error("external CUE parse error", "audio_path", audioPath, "cue_path", cueFile, "err", err)
+				continue
+			}
+			if matched && sheet != nil {
+				return cueFile, sheet, true
+			}
 		}
 	}
 	return "", nil, false

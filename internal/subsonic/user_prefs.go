@@ -125,6 +125,15 @@ func (s *Server) handleSetRating(w http.ResponseWriter, r *http.Request) {
 	s.writeResponse(w, r, okResponse())
 }
 
+func isUnknownArtist(artist string) bool {
+	switch strings.ToLower(strings.TrimSpace(artist)) {
+	case "", "unknown artist", "unkown artist", "unknown", "未知艺术家", "未知藝術家", "不明なアーティスト":
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Server) handleScrobble(w http.ResponseWriter, r *http.Request) {
 	_ = r.ParseForm()
 	user := strings.TrimSpace(r.FormValue("u"))
@@ -140,6 +149,10 @@ func (s *Server) handleScrobble(w http.ResponseWriter, r *http.Request) {
 	for i, id := range ids {
 		sg, err := s.store.GetSongByID(id)
 		if err != nil || sg == nil {
+			continue
+		}
+		if isUnknownArtist(sg.Artist) {
+			slog.Info("user scrobble ignored (unknown artist)", "user", user, "song_id", id, "title", sg.Title, "artist", sg.Artist)
 			continue
 		}
 		playedAt := time.Now().UTC()

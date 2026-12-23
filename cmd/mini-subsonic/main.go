@@ -164,9 +164,10 @@ func runServe(args []string) {
 	store.SetMediaRoot(cfg.MediaRoot)
 
 	scanOpts := scanner.ScanOptions{
-		EmbeddedCueFormats: config.ParseEmbeddedCueFormats(cfg.EmbeddedCueFormats),
-		ReadExternalCue:    cfg.ReadExternalCue,
-		LossyCueMinMinutes: cfg.LossyCueMinMinutes,
+		EmbeddedCueFormats:    config.ParseEmbeddedCueFormats(cfg.EmbeddedCueFormats),
+		ReadExternalCue:       cfg.ReadExternalCue,
+		LossyCueMinMinutes:    cfg.LossyCueMinMinutes,
+		LosslessCueMinMinutes: cfg.LosslessCueMinMinutes,
 	}
 	scanMgr := scanner.NewManager(store, cfg.MediaRoot, scanOpts)
 	srv, err := subsonic.NewServer(cfg, store, scanMgr)
@@ -524,7 +525,7 @@ func runScan(args []string) {
 	jmode, _ := store.JournalMode()
 
 	start := time.Now()
-	summary, err := scanner.FullScan(store, cfg.MediaRoot, scanner.ScanOptions{EmbeddedCueFormats: config.ParseEmbeddedCueFormats(cfg.EmbeddedCueFormats), ReadExternalCue: cfg.ReadExternalCue, LossyCueMinMinutes: cfg.LossyCueMinMinutes, ForceFull: *forceFull})
+	summary, err := scanner.FullScan(store, cfg.MediaRoot, scanner.ScanOptions{EmbeddedCueFormats: config.ParseEmbeddedCueFormats(cfg.EmbeddedCueFormats), ReadExternalCue: cfg.ReadExternalCue, LossyCueMinMinutes: cfg.LossyCueMinMinutes, LosslessCueMinMinutes: cfg.LosslessCueMinMinutes, ForceFull: *forceFull})
 	if err != nil {
 		slog.Error("full scan failed", "media_root", cfg.MediaRoot, "err", err)
 		os.Exit(1)

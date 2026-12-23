@@ -100,6 +100,7 @@ go build -o mini-subsonic ./cmd/mini-subsonic
 | `media.embedded_cue_formats` | `tak,flac,wv` | 需重启 | 否 | 启用内嵌 `CUESHEET` 的格式（支持 `tak`/`flac`/`wv`/`ape`/`tta`，`""` 禁用）。 |
 | `media.read_external_cue` | `false` | 需重启 | 否 | 无内嵌 CUE 且无标签的无损文件是否按需匹配外部 `.cue`。 |
 | `media.lossy_cue_min_minutes` | `30` | 需重启 | 否 | 超长有损 Mix 自动匹配多曲目 `.cue` 拆轨阈值（分钟，`0` 关闭）。 |
+| `media.lossless_cue_min_minutes` | `12` | 需重启 | 否 | 已带标签无损整轨自动匹配外置 `.cue` 的时长阈值（分钟，`0` 关闭；优先 `<filename>.cue` → `<stem>.cue`，目标先 `<filename>` 后 `<stem>.wav`）。 |
 | `lyrics.online_enabled` | `false` | **支持** | 否 | 是否开启在线歌词检索（本地标签/外置 `.lrc`/缓存均缺失时触发）。 |
 | `lyrics.provider` | `lrclib` | **支持** | 否 | 在线歌词源：`lrclib`（默认）或 `lyrica`。 |
 | `lyrics.lrclib_base_url` | `https://lrclib.net` | **支持** | 否 | 自定义 LRCLIB 服务地址。 |
@@ -211,6 +212,7 @@ go build -o mini-subsonic ./cmd/mini-subsonic
 | `media.embedded_cue_formats` | `tak,flac,wv` | Restart | No | Embedded `CUESHEET` formats (`tak`/`flac`/`wv`/`ape`/`tta`; `""` disables). |
 | `media.read_external_cue` | `false` | Restart | No | External `.cue` fallback for untagged lossless files. |
 | `media.lossy_cue_min_minutes` | `30` | Restart | No | Duration threshold (min) for long lossy mix splitting (`0` disables). |
+| `media.lossless_cue_min_minutes` | `12` | Restart | No | Duration threshold (min) for matching external `.cue` on tagged lossless images (`0` disables; `<filename>.cue` → `<stem>.cue`, target `<filename>` → `<stem>.wav`). |
 | `lyrics.online_enabled` | `false` | **Yes** | No | Enable online lyrics lookup on local miss. |
 | `lyrics.provider` | `lrclib` | **Yes** | No | `lrclib` (default) or `lyrica`. |
 | `lyrics.lrclib_base_url` | `https://lrclib.net` | **Yes** | No | Optional custom LRCLIB base URL. |

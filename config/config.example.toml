@@ -48,6 +48,10 @@ read_external_cue = false
 # [restart] For lossy files longer than X minutes (e.g. DJ mixes), match single-FILE multi-track .cue
 # and split tracks instead of indexing one long file (0 disables, default 30).
 lossy_cue_min_minutes = 30
+# [restart] For tagged lossless files >= X minutes (e.g. whole-disc images with junk title tags),
+# match external multi-track .cue (<filename>.cue -> <stem>.cue, target <filename> -> <stem>.wav).
+# Default 12 minutes; 0 disables.
+lossless_cue_min_minutes = 12
 
 [lyrics]
 # [reloadable] Enable online lyrics lookup when embedded tags, external .lrc, and cache all miss
