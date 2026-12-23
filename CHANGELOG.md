@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.10.3 (2026-12-23)
+## 0.10.2 (2026-12-24)
 
 ### 中文
 - **无损整轨外置 CUE 时长阈值与增强匹配规则**：
@@ -9,20 +9,6 @@
   - `scanFingerprint` 纳入 `losslesscue=<N>`，升级后下次扫描自动重扫修复相关整轨（如带垃圾路径标签的 `CDImage.ape`）。
 - **忽略未知艺术家曲目的播放统计**：
   - 艺术家标签为空或为 `Unknown Artist` / `Unkown Artist` / `Unknown`（不区分大小写）的歌曲与 CUE 分轨仍正常入库与播放，但 `/rest/scrobble` 上报的播放统计将被忽略（仍返回 `ok`）。
-
-### English
-- **Lossless External CUE Threshold & Enhanced Matching**:
-  - Added `media.lossless_cue_min_minutes` (env `MINI_SUBSONIC_LOSSLESS_CUE_MIN_MINUTES`, default `12` minutes; `0` disables): when `read_external_cue=true`, tagged lossless images meeting the duration threshold (including images with junk/garbled `title` tags) also match multi-track external `.cue` files.
-  - Updated external `.cue` lookup order: `<filename>.cue` (e.g. `CDImage.ape.cue`) then `<stem>.cue` (e.g. `CDImage.cue`), matching `FILE` against `<filename>` first and falling back to `<stem>.wav` (e.g. `CDImage.wav`, case-insensitive). Rejects if neither matches.
-  - Included `losslesscue=<N>` in `scanFingerprint` so existing libraries automatically re-probe on the next scan.
-- **Ignore Play Stats for Unknown Artists**:
-  - Tracks and CUE splits with empty or placeholder artist tags (`Unknown Artist` / `Unkown Artist` / `Unknown`, case-insensitive) remain indexed and playable, while `/rest/scrobble` submissions for them are ignored (returning `ok`).
-
----
-
-## 0.10.2 (2026-12-23)
-
-### 中文
 - **增量扫描修复与 I/O 优化**：
   - 合并每目录外部封面检测与 `.cue` 签名为单次 `os.ReadDir`（消除 `0.10.1` 的双倍 `ReadDir` 回归）。
   - 即使本次扫描无脏目录（`needsPrune=false`），只要 `dir_sidecar_sigs` 签名基线变化也立即写回 `library.db`，确保同名替换 `cover.jpg` 和修改外置 `.cue` 检测始终生效。
@@ -41,6 +27,12 @@
   - 新增 `TestLossyUnsupportedTargetsAndCueConsistency` 回归用例，并同步更新 `TestCueNextTrackPrefetchDebounceAndCancel` 预期缓存文件名。
 
 ### English
+- **Lossless External CUE Threshold & Enhanced Matching**:
+  - Added `media.lossless_cue_min_minutes` (env `MINI_SUBSONIC_LOSSLESS_CUE_MIN_MINUTES`, default `12` minutes; `0` disables): when `read_external_cue=true`, tagged lossless images meeting the duration threshold (including images with junk/garbled `title` tags) also match multi-track external `.cue` files.
+  - Updated external `.cue` lookup order: `<filename>.cue` (e.g. `CDImage.ape.cue`) then `<stem>.cue` (e.g. `CDImage.cue`), matching `FILE` against `<filename>` first and falling back to `<stem>.wav` (e.g. `CDImage.wav`, case-insensitive). Rejects if neither matches.
+  - Included `losslesscue=<N>` in `scanFingerprint` so existing libraries automatically re-probe on the next scan.
+- **Ignore Play Stats for Unknown Artists**:
+  - Tracks and CUE splits with empty or placeholder artist tags (`Unknown Artist` / `Unkown Artist` / `Unknown`, case-insensitive) remain indexed and playable, while `/rest/scrobble` submissions for them are ignored (returning `ok`).
 - **Incremental Scanner Fixes & I/O Reduction**:
   - Merged per-directory external cover discovery and `.cue` sidecar checks into a single `os.ReadDir` call.
   - Persisted `dir_sidecar_sigs` baseline even on clean incremental scans (`needsPrune=false`) so future in-place `cover.jpg` or external `.cue` edits are always detected.
