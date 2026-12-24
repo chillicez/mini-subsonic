@@ -891,7 +891,7 @@ func TestUIDSelfHealingTagEditAndDisambiguation(t *testing.T) {
 		t.Fatalf("live track collided with studio track! got %+v", liveResp)
 	}
 
-	// 2. Edit tags AND content_fp IN-PLACE on Studio track (same rel_path) -> must match via (rel_path, cue_index) and self-heal content_fp!
+	// 2. Edit tags AND content_fp IN-PLACE on Studio track (same rel_path) -> post-scan heal updates content_fp!
 	_, err = store.DB.Exec(`
 		UPDATE songs SET title = 'Duplicate Title (Remastered)', year = 2024, content_fp = 'fp_studio_edited_3333'
 		WHERE id = ?
@@ -899,6 +899,7 @@ func TestUIDSelfHealingTagEditAndDisambiguation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	store.HealUserIdentities()
 	studioResp := doOK(fmt.Sprintf("/rest/getSong.view?u=blazar&v=1.16.1&c=test&f=json&id=%d", studioID))["song"].(map[string]any)
 	if studioResp["starred"] == nil || int(studioResp["userRating"].(float64)) != 5 {
 		t.Fatalf("expected studio track star/rating to survive in-place tag+fp edit, got %+v", studioResp)

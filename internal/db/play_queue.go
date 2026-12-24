@@ -110,7 +110,7 @@ func (s *Store) GetPlayQueue(username string) (*PlayQueueRecord, error) {
 		return nil, err
 	}
 
-	_, uidToSong, err := s.resolveLibraryTracks()
+	uidToSong, err := s.resolveTrackUIDsToSongs(uids)
 	if err != nil {
 		return nil, err
 	}
@@ -140,7 +140,13 @@ func (s *Store) ListFrequentAlbums(username string, limit, offset int) ([]AlbumR
 	if err != nil || len(stats) == 0 {
 		return nil, err
 	}
-	_, uidToSong, err := s.resolveLibraryTracks()
+	uids := make([]string, 0, len(stats))
+	for uid, ps := range stats {
+		if ps.PlayCount > 0 {
+			uids = append(uids, uid)
+		}
+	}
+	uidToSong, err := s.resolveTrackUIDsToSongs(uids)
 	if err != nil {
 		return nil, err
 	}
@@ -153,7 +159,11 @@ func (s *Store) ListFrequentAlbums(username string, limit, offset int) ([]AlbumR
 	if len(albumPlays) == 0 {
 		return nil, nil
 	}
-	albums, err := s.loadAllAlbums()
+	albumIDs := make([]int64, 0, len(albumPlays))
+	for id := range albumPlays {
+		albumIDs = append(albumIDs, id)
+	}
+	albumMap, err := s.GetAlbumsByIDs(albumIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -161,9 +171,9 @@ func (s *Store) ListFrequentAlbums(username string, limit, offset int) ([]AlbumR
 		rec   AlbumRecord
 		plays int
 	}
-	var matched []pair
-	for _, a := range albums {
-		if p := albumPlays[a.ID]; p > 0 {
+	matched := make([]pair, 0, len(albumMap))
+	for id, a := range albumMap {
+		if p := albumPlays[id]; p > 0 {
 			matched = append(matched, pair{rec: a, plays: p})
 		}
 	}
@@ -181,7 +191,13 @@ func (s *Store) ListRecentAlbums(username string, limit, offset int) ([]AlbumRec
 	if err != nil || len(stats) == 0 {
 		return nil, err
 	}
-	_, uidToSong, err := s.resolveLibraryTracks()
+	uids := make([]string, 0, len(stats))
+	for uid, ps := range stats {
+		if ps.LastPlayedAt != "" {
+			uids = append(uids, uid)
+		}
+	}
+	uidToSong, err := s.resolveTrackUIDsToSongs(uids)
 	if err != nil {
 		return nil, err
 	}
@@ -196,7 +212,11 @@ func (s *Store) ListRecentAlbums(username string, limit, offset int) ([]AlbumRec
 	if len(albumLast) == 0 {
 		return nil, nil
 	}
-	albums, err := s.loadAllAlbums()
+	albumIDs := make([]int64, 0, len(albumLast))
+	for id := range albumLast {
+		albumIDs = append(albumIDs, id)
+	}
+	albumMap, err := s.GetAlbumsByIDs(albumIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -204,9 +224,9 @@ func (s *Store) ListRecentAlbums(username string, limit, offset int) ([]AlbumRec
 		rec  AlbumRecord
 		last string
 	}
-	var matched []pair
-	for _, a := range albums {
-		if ts := albumLast[a.ID]; ts != "" {
+	matched := make([]pair, 0, len(albumMap))
+	for id, a := range albumMap {
+		if ts := albumLast[id]; ts != "" {
 			matched = append(matched, pair{rec: a, last: ts})
 		}
 	}
@@ -220,34 +240,65 @@ func (s *Store) ListRecentAlbums(username string, limit, offset int) ([]AlbumRec
 }
 
 func (s *Store) ListHighestRatedAlbums(username string, limit, offset int) ([]AlbumRecord, error) {
-	albRatings, err := s.GetRatingsIDMap(username, "album")
+	albUIDRatings, err := s.getRatingsUIDMap(username, "album")
 	if err != nil {
 		return nil, err
 	}
-	songRatings, err := s.GetRatingsIDMap(username, "song")
+	songUIDRatings, err := s.getRatingsUIDMap(username, "song")
 	if err != nil {
 		return nil, err
 	}
-	if len(albRatings) == 0 && len(songRatings) == 0 {
+	if len(albUIDRatings) == 0 && len(songUIDRatings) == 0 {
 		return nil, nil
 	}
 
-	songSum := make(map[int64]int)
-	songCnt := make(map[int64]int)
-	if len(songRatings) > 0 {
-		allSongs, err := s.loadAllLibrarySongs()
+	albRatings := make(map[int64]int, len(albUIDRatings))
+	albumIDSet := make(map[int64]struct{}, len(albUIDRatings))
+	if len(albUIDRatings) > 0 {
+		uids := make([]string, 0, len(albUIDRatings))
+		for uid := range albUIDRatings {
+			uids = append(uids, uid)
+		}
+		uidToAlb, err := s.resolveAlbumUIDsToAlbums(uids)
 		if err != nil {
 			return nil, err
 		}
-		for _, sg := range allSongs {
-			if rt := songRatings[sg.ID]; rt > 0 {
-				songSum[sg.AlbumID] += rt
-				songCnt[sg.AlbumID]++
+		for uid, rt := range albUIDRatings {
+			if a, ok := uidToAlb[uid]; ok && rt > 0 {
+				albRatings[a.ID] = rt
+				albumIDSet[a.ID] = struct{}{}
 			}
 		}
 	}
 
-	albums, err := s.loadAllAlbums()
+	songSum := make(map[int64]int)
+	songCnt := make(map[int64]int)
+	if len(songUIDRatings) > 0 {
+		uids := make([]string, 0, len(songUIDRatings))
+		for uid := range songUIDRatings {
+			uids = append(uids, uid)
+		}
+		uidToSong, err := s.resolveTrackUIDsToSongs(uids)
+		if err != nil {
+			return nil, err
+		}
+		for uid, rt := range songUIDRatings {
+			if sg, ok := uidToSong[uid]; ok && rt > 0 {
+				songSum[sg.AlbumID] += rt
+				songCnt[sg.AlbumID]++
+				albumIDSet[sg.AlbumID] = struct{}{}
+			}
+		}
+	}
+	if len(albumIDSet) == 0 {
+		return nil, nil
+	}
+
+	albumIDs := make([]int64, 0, len(albumIDSet))
+	for id := range albumIDSet {
+		albumIDs = append(albumIDs, id)
+	}
+	albumMap, err := s.GetAlbumsByIDs(albumIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -255,12 +306,12 @@ func (s *Store) ListHighestRatedAlbums(username string, limit, offset int) ([]Al
 		rec   AlbumRecord
 		score float64
 	}
-	var matched []pair
-	for _, a := range albums {
-		if r := albRatings[a.ID]; r > 0 {
+	matched := make([]pair, 0, len(albumMap))
+	for id, a := range albumMap {
+		if r := albRatings[id]; r > 0 {
 			matched = append(matched, pair{rec: a, score: float64(r)})
-		} else if c := songCnt[a.ID]; c > 0 {
-			matched = append(matched, pair{rec: a, score: float64(songSum[a.ID]) / float64(c)})
+		} else if c := songCnt[id]; c > 0 {
+			matched = append(matched, pair{rec: a, score: float64(songSum[id]) / float64(c)})
 		}
 	}
 	sort.Slice(matched, func(i, j int) bool {
@@ -299,7 +350,11 @@ func (s *Store) ListTopSongsByArtist(username, artistName string, count int) ([]
 		return nil, err
 	}
 
-	stats, _ := s.GetPlayStatsIDMap(username)
+	songIDs := make([]int64, len(songs))
+	for i := range songs {
+		songIDs[i] = songs[i].ID
+	}
+	_, _, stats, _ := s.GetSongPrefsForIDs(username, songIDs)
 	sort.Slice(songs, func(i, j int) bool {
 		pi := stats[songs[i].ID].PlayCount
 		pj := stats[songs[j].ID].PlayCount

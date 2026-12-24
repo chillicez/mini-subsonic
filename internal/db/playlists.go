@@ -45,17 +45,56 @@ func (s *Store) ListPlaylists(username string) ([]PlaylistRecord, error) {
 		return nil, err
 	}
 
-	_, uidToSong, err := s.resolveLibraryTracks()
+	// Batch-load all playlist_songs_v2 rows in one query (eliminates N+1).
+	plIDs := make([]int64, len(out))
+	for i := range out {
+		plIDs[i] = out[i].ID
+	}
+	plUIDs := make(map[int64][]string, len(out))
+	allUIDs := make([]string, 0, len(out)*16)
+	for start := 0; start < len(plIDs); start += sqlInChunkSize {
+		end := start + sqlInChunkSize
+		if end > len(plIDs) {
+			end = len(plIDs)
+		}
+		chunk := plIDs[start:end]
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
+		}
+		pRows, err := s.UserDB.Query(`
+			SELECT playlist_id, track_uid
+			FROM playlist_songs_v2
+			WHERE playlist_id IN (`+makePlaceholders(len(chunk))+`)
+			ORDER BY playlist_id ASC, position ASC
+		`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for pRows.Next() {
+			var pid int64
+			var uid string
+			if err := pRows.Scan(&pid, &uid); err != nil {
+				pRows.Close()
+				return nil, err
+			}
+			plUIDs[pid] = append(plUIDs[pid], uid)
+			allUIDs = append(allUIDs, uid)
+		}
+		err = pRows.Err()
+		pRows.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	uidToSong, err := s.resolveTrackUIDsToSongs(allUIDs)
 	if err != nil {
 		return nil, err
 	}
 
 	for i := range out {
-		uids, err := s.loadPlaylistTrackUIDs(out[i].ID)
-		if err != nil {
-			return nil, err
-		}
-		for _, uid := range uids {
+		for _, uid := range plUIDs[out[i].ID] {
 			if sg, ok := uidToSong[uid]; ok {
 				if out[i].CoverAlbumID == 0 {
 					out[i].CoverAlbumID = sg.AlbumID
@@ -89,7 +128,7 @@ func (s *Store) GetPlaylist(id int64) (*PlaylistRecord, error) {
 		return nil, err
 	}
 	if len(uids) > 0 {
-		_, uidToSong, err := s.resolveLibraryTracks()
+		uidToSong, err := s.resolveTrackUIDsToSongs(uids)
 		if err != nil {
 			return nil, err
 		}
@@ -142,8 +181,12 @@ func (s *Store) CreatePlaylist(username, name string, songIDs []int64) (*Playlis
 }
 
 func (s *Store) ReplacePlaylistSongs(id int64, name string, songIDs []int64) (*PlaylistRecord, error) {
-	existing, err := s.GetPlaylist(id)
-	if err != nil || existing == nil {
+	var existingName string
+	err := s.UserDB.QueryRow(`SELECT name FROM playlists WHERE id = ?`, id).Scan(&existingName)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
 		return nil, err
 	}
 	uids, err := s.resolveSongIDsToUIDs(songIDs)
@@ -152,7 +195,7 @@ func (s *Store) ReplacePlaylistSongs(id int64, name string, songIDs []int64) (*P
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	if name == "" {
-		name = existing.Name
+		name = existingName
 	}
 
 	tx, err := s.UserDB.Begin()
@@ -177,56 +220,55 @@ func (s *Store) ReplacePlaylistSongs(id int64, name string, songIDs []int64) (*P
 }
 
 func (s *Store) UpdatePlaylist(id int64, name, comment *string, public *bool, addSongIDs []int64, removeIndices []int) (bool, error) {
-	existing, err := s.GetPlaylist(id)
+	var newName, newComment string
+	var pubInt int
+	err := s.UserDB.QueryRow(`SELECT name, comment, is_public FROM playlists WHERE id = ?`, id).Scan(&newName, &newComment, &pubInt)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
 	if err != nil {
 		return false, err
 	}
-	if existing == nil {
-		return false, nil
-	}
-
-	newName := existing.Name
 	if name != nil {
 		newName = *name
 	}
-	newComment := existing.Comment
 	if comment != nil {
 		newComment = *comment
 	}
-	newPublic := existing.Public
 	if public != nil {
-		newPublic = *public
-	}
-
-	curUIDs, err := s.loadPlaylistTrackUIDs(id)
-	if err != nil {
-		return false, err
-	}
-	addUIDs, err := s.resolveSongIDsToUIDs(addSongIDs)
-	if err != nil {
-		return false, err
-	}
-
-	removeSet := make(map[int]bool, len(removeIndices))
-	for _, idx := range removeIndices {
-		if idx >= 0 {
-			removeSet[idx] = true
+		if *public {
+			pubInt = 1
+		} else {
+			pubInt = 0
 		}
 	}
 
-	nextUIDs := make([]string, 0, len(curUIDs)+len(addUIDs))
-	for idx, uid := range curUIDs {
-		if !removeSet[idx] {
-			nextUIDs = append(nextUIDs, uid)
+	var nextUIDs []string
+	if len(removeIndices) > 0 || len(addSongIDs) > 0 {
+		curUIDs, err := s.loadPlaylistTrackUIDs(id)
+		if err != nil {
+			return false, err
 		}
+		addUIDs, err := s.resolveSongIDsToUIDs(addSongIDs)
+		if err != nil {
+			return false, err
+		}
+		removeSet := make(map[int]bool, len(removeIndices))
+		for _, idx := range removeIndices {
+			if idx >= 0 {
+				removeSet[idx] = true
+			}
+		}
+		nextUIDs = make([]string, 0, len(curUIDs)+len(addUIDs))
+		for idx, uid := range curUIDs {
+			if !removeSet[idx] {
+				nextUIDs = append(nextUIDs, uid)
+			}
+		}
+		nextUIDs = append(nextUIDs, addUIDs...)
 	}
-	nextUIDs = append(nextUIDs, addUIDs...)
 
 	now := time.Now().UTC().Format(time.RFC3339)
-	pubInt := 0
-	if newPublic {
-		pubInt = 1
-	}
 
 	tx, err := s.UserDB.Begin()
 	if err != nil {
@@ -240,7 +282,7 @@ func (s *Store) UpdatePlaylist(id int64, name, comment *string, public *bool, ad
 	`, newName, newComment, pubInt, now, id); err != nil {
 		return false, err
 	}
-	if len(removeIndices) > 0 || len(addUIDs) > 0 {
+	if len(removeIndices) > 0 || len(addSongIDs) > 0 {
 		if _, err := tx.Exec(`DELETE FROM playlist_songs_v2 WHERE playlist_id = ?`, id); err != nil {
 			return false, err
 		}
@@ -283,20 +325,17 @@ func (s *Store) resolveSongIDsToUIDs(songIDs []int64) ([]string, error) {
 	if len(songIDs) == 0 {
 		return nil, nil
 	}
-	idx, err := s.loadUserTrackIndex()
+	songs, err := s.GetSongsByIDs(songIDs)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]string, 0, len(songIDs))
 	for _, id := range songIDs {
-		sg, err := s.GetSongByID(id)
-		if err != nil {
-			return nil, err
-		}
-		if sg == nil {
+		sg, ok := songs[id]
+		if !ok {
 			continue
 		}
-		uid, err := s.resolveTrackUIDWithIndex(idx, *sg, true)
+		uid, err := s.ResolveOrCreateTrackUID(sg, true)
 		if err != nil {
 			return nil, err
 		}

@@ -686,12 +686,7 @@ func extractMediaDirLevels(mediaRoot, albumDir string) (lvl1, lvl2 string) {
 	}
 	rootClean := filepath.ToSlash(filepath.Clean(mediaRoot))
 	lvl1 = rootClean + "/" + segs[0]
-	if len(segs) >= 3 {
-		lvl2 = lvl1 + "/" + segs[1]
-	} else {
-		// 2-level path like /music/Electronic/Mix: lvl1=/music/Electronic, lvl2=/music/Electronic/Mix
-		lvl2 = lvl1 + "/" + segs[1]
-	}
+	lvl2 = lvl1 + "/" + segs[1]
 	return lvl1, lvl2
 }
 

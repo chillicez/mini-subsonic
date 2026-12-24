@@ -146,13 +146,15 @@ func (s *Server) handleScrobble(w http.ResponseWriter, r *http.Request) {
 
 	ids := parseIDList(r.Form["id"])
 	times := r.Form["time"]
+	songsByID, _ := s.store.GetSongsByIDs(ids)
 	for i, id := range ids {
-		sg, err := s.store.GetSongByID(id)
-		if err != nil || sg == nil {
+		sgVal, ok := songsByID[id]
+		if !ok {
 			continue
 		}
-		if isUnknownArtist(sg.Artist) {
-			slog.Info("user scrobble ignored (unknown artist)", "user", user, "song_id", id, "title", sg.Title, "artist", sg.Artist)
+		sg := &sgVal
+		if isUnknownArtist(sg.Artist) && isUnknownArtist(sg.AlbumArtist) {
+			slog.Info("user scrobble ignored (unknown artist)", "user", user, "song_id", id, "title", sg.Title, "artist", sg.Artist, "album_artist", sg.AlbumArtist)
 			continue
 		}
 		playedAt := time.Now().UTC()
@@ -264,9 +266,13 @@ func (s *Server) enrichSongChildren(user string, items []Child) {
 	if len(items) == 0 {
 		return
 	}
-	starred, _ := s.store.GetStarredIDMap(user, "song")
-	ratings, _ := s.store.GetRatingsIDMap(user, "song")
-	stats, _ := s.store.GetPlayStatsIDMap(user)
+	ids := make([]int64, 0, len(items))
+	for i := range items {
+		if id, ok := parseIDParam(items[i].ID); ok {
+			ids = append(ids, id)
+		}
+	}
+	starred, ratings, stats, _ := s.store.GetSongPrefsForIDs(user, ids)
 	if len(starred) == 0 && len(ratings) == 0 && len(stats) == 0 {
 		return
 	}
@@ -292,8 +298,13 @@ func (s *Server) enrichAlbumChildren(user string, items []Child) {
 	if len(items) == 0 {
 		return
 	}
-	starred, _ := s.store.GetStarredIDMap(user, "album")
-	ratings, _ := s.store.GetRatingsIDMap(user, "album")
+	ids := make([]int64, 0, len(items))
+	for i := range items {
+		if id, ok := parseIDParam(items[i].ID); ok {
+			ids = append(ids, id)
+		}
+	}
+	starred, ratings, _ := s.store.GetAlbumPrefsForIDs(user, ids)
 	if len(starred) == 0 && len(ratings) == 0 {
 		return
 	}
@@ -315,8 +326,13 @@ func (s *Server) enrichAlbumsID3(user string, items []AlbumID3) {
 	if len(items) == 0 {
 		return
 	}
-	starred, _ := s.store.GetStarredIDMap(user, "album")
-	ratings, _ := s.store.GetRatingsIDMap(user, "album")
+	ids := make([]int64, 0, len(items))
+	for i := range items {
+		if id, ok := parseIDParam(items[i].ID); ok {
+			ids = append(ids, id)
+		}
+	}
+	starred, ratings, _ := s.store.GetAlbumPrefsForIDs(user, ids)
 	if len(starred) == 0 && len(ratings) == 0 {
 		return
 	}
@@ -338,8 +354,15 @@ func (s *Server) enrichIndexArtistsID3(user string, indexes []Index) {
 	if len(indexes) == 0 {
 		return
 	}
-	starred, _ := s.store.GetStarredIDMap(user, "artist")
-	ratings, _ := s.store.GetRatingsIDMap(user, "artist")
+	var ids []int64
+	for idx := range indexes {
+		for i := range indexes[idx].Artist {
+			if id, ok := parseIDParam(indexes[idx].Artist[i].ID); ok {
+				ids = append(ids, id)
+			}
+		}
+	}
+	starred, ratings, _ := s.store.GetArtistPrefsForIDs(user, ids)
 	if len(starred) == 0 && len(ratings) == 0 {
 		return
 	}
@@ -364,8 +387,13 @@ func (s *Server) enrichArtistsID3(user string, items []ArtistID3) {
 	if len(items) == 0 {
 		return
 	}
-	starred, _ := s.store.GetStarredIDMap(user, "artist")
-	ratings, _ := s.store.GetRatingsIDMap(user, "artist")
+	ids := make([]int64, 0, len(items))
+	for i := range items {
+		if id, ok := parseIDParam(items[i].ID); ok {
+			ids = append(ids, id)
+		}
+	}
+	starred, ratings, _ := s.store.GetArtistPrefsForIDs(user, ids)
 	if len(starred) == 0 && len(ratings) == 0 {
 		return
 	}

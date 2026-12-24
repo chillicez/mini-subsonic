@@ -317,9 +317,22 @@ func cueBaseFilename(p string) string {
 // ParseExternalCueForFile reads cuePath and checks whether it is a single-FILE CUE whose FILE
 // directive matches targetAudioFilename (case-insensitive). Returns (sheet, matched, err).
 func ParseExternalCueForFile(cuePath, targetAudioFilename string, totalDurationSec float64) (*CueSheet, bool, error) {
-	data, err := os.ReadFile(cuePath)
+	sheet, target, err := parseExternalCueSingleFile(cuePath, totalDurationSec)
 	if err != nil {
 		return nil, false, err
+	}
+	if sheet == nil || !strings.EqualFold(target, targetAudioFilename) {
+		return nil, false, nil
+	}
+	return sheet, true, nil
+}
+
+// parseExternalCueSingleFile reads and decodes cuePath once, returning (sheet, fileTarget, err)
+// only when the CUE references a single FILE directive.
+func parseExternalCueSingleFile(cuePath string, totalDurationSec float64) (*CueSheet, string, error) {
+	data, err := os.ReadFile(cuePath)
+	if err != nil {
+		return nil, "", err
 	}
 	raw, encName, transcoded := decodeCueText(data)
 	if transcoded {
@@ -337,27 +350,27 @@ func ParseExternalCueForFile(cuePath, targetAudioFilename string, totalDurationS
 		}
 	}
 
-	// Must reference exactly this single audio file (multi-file CUEs or mismatched targets do not match).
-	if len(fileTargets) != 1 || !strings.EqualFold(fileTargets[0], targetAudioFilename) {
-		return nil, false, nil
+	// Must reference exactly one audio file (multi-file CUEs do not match).
+	if len(fileTargets) != 1 {
+		return nil, "", nil
 	}
 
 	sheet, err := ParseEmbeddedCue(raw, totalDurationSec)
 	if err != nil {
-		return nil, true, err
+		return nil, fileTargets[0], err
 	}
-	return sheet, true, nil
+	return sheet, fileTargets[0], nil
 }
 
 // findMatchingExternalCue looks for an external CUE matching an audio file
 // in strict priority order:
 //  1. <filename>.cue (e.g. CDImage.ape.cue) matching <filename>
 //  2. <stem>.cue (e.g. CDImage.cue) matching <filename>
-//  3. <filename>.cue or <stem>.cue matching original <stem>.wav (e.g. CDImage.wav)
+//  3. (when allowWavFallback is true and <stem>.wav does not coexist in the same directory)
+//     <filename>.cue or <stem>.cue matching original <stem>.wav (e.g. CDImage.wav)
 //
-// Case-insensitive filename lookup in the same directory; fails if the CUE points to neither
-// <filename> nor <stem>.wav.
-func findMatchingExternalCue(audioPath string, totalDurationSec float64) (string, *CueSheet, bool) {
+// Each candidate CUE is read and parsed at most once.
+func findMatchingExternalCue(audioPath string, totalDurationSec float64, allowWavFallback bool) (string, *CueSheet, bool) {
 	dir := filepath.Dir(audioPath)
 	base := filepath.Base(audioPath)
 	stem := strings.TrimSuffix(base, filepath.Ext(base))
@@ -368,6 +381,7 @@ func findMatchingExternalCue(audioPath string, totalDurationSec float64) (string
 		return "", nil, false
 	}
 	byLower := make(map[string]string, len(entries))
+	wavExists := false
 	for _, e := range entries {
 		if e.IsDir() {
 			continue
@@ -375,6 +389,8 @@ func findMatchingExternalCue(audioPath string, totalDurationSec float64) (string
 		name := e.Name()
 		if strings.EqualFold(filepath.Ext(name), ".cue") {
 			byLower[strings.ToLower(name)] = filepath.Join(dir, name)
+		} else if strings.EqualFold(name, wavTarget) {
+			wavExists = true
 		}
 	}
 
@@ -382,23 +398,42 @@ func findMatchingExternalCue(audioPath string, totalDurationSec float64) (string
 		strings.ToLower(base + ".cue"),
 		strings.ToLower(stem + ".cue"),
 	}
-	targets := []string{base}
-	if !strings.EqualFold(base, wavTarget) {
-		targets = append(targets, wavTarget)
+	type parsedCandidate struct {
+		cuePath string
+		target  string
+		sheet   *CueSheet
 	}
-	for _, target := range targets {
-		for _, cand := range candidates {
-			cueFile, exists := byLower[cand]
-			if !exists {
-				continue
-			}
-			sheet, matched, err := ParseExternalCueForFile(cueFile, target, totalDurationSec)
-			if err != nil {
-				slog.Error("external CUE parse error", "audio_path", audioPath, "cue_path", cueFile, "err", err)
-				continue
-			}
-			if matched && sheet != nil {
-				return cueFile, sheet, true
+	var parsed []parsedCandidate
+	for _, cand := range candidates {
+		cueFile, exists := byLower[cand]
+		if !exists {
+			continue
+		}
+		sheet, target, err := parseExternalCueSingleFile(cueFile, totalDurationSec)
+		if err != nil {
+			slog.Error("external CUE parse error", "audio_path", audioPath, "cue_path", cueFile, "err", err)
+			continue
+		}
+		if sheet == nil || target == "" {
+			continue
+		}
+		if strings.EqualFold(target, base) {
+			return cueFile, sheet, true
+		}
+		parsed = append(parsed, parsedCandidate{cuePath: cueFile, target: target, sheet: sheet})
+	}
+
+	if allowWavFallback && !strings.EqualFold(base, wavTarget) {
+		if wavExists {
+			slog.Debug("skipping external CUE wav fallback because wav file coexists in directory",
+				"audio_path", audioPath,
+				"wav_file", wavTarget,
+			)
+			return "", nil, false
+		}
+		for _, pc := range parsed {
+			if strings.EqualFold(pc.target, wavTarget) {
+				return pc.cuePath, pc.sheet, true
 			}
 		}
 	}

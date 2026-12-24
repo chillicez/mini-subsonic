@@ -21,26 +21,26 @@ const (
 type Config struct {
 	Listen                   string
 	MediaRoot                string
-	ReadOnly             bool
-	ConfigDir            string
-	DataDir              string
-	CacheDir             string
-	ScanInterval         string
-	EmbeddedCueFormats   string
-	ReadExternalCue      bool
-	LossyCueMinMinutes   int
-	LosslessCueMinMinutes int
-	DBPath               string
-	UserDBPath           string
-	CoverCacheDir        string
-	TranscodeCacheDir    string
-	LyricsCacheDir       string
-	OnlineLyricsEnabled  bool
-	OnlineLyricsProvider string
-	LRCLIBBaseURL        string
-	LyricaBaseURL        string
-	LogDir               string
-	LogLevel             string
+	ReadOnly                 bool
+	ConfigDir                string
+	DataDir                  string
+	CacheDir                 string
+	ScanInterval             string
+	EmbeddedCueFormats       string
+	ReadExternalCue          bool
+	LossyCueMinMinutes       int
+	LosslessCueMinMinutes    int
+	DBPath                   string
+	UserDBPath               string
+	CoverCacheDir            string
+	TranscodeCacheDir        string
+	LyricsCacheDir           string
+	OnlineLyricsEnabled      bool
+	OnlineLyricsProvider     string
+	LRCLIBBaseURL            string
+	LyricaBaseURL            string
+	LogDir                   string
+	LogLevel                 string
 	TranscodeMode            string
 	TranscodeFormat          string
 	TranscodeBitRate         int
@@ -58,26 +58,26 @@ func Default() Config {
 	return Config{
 		Listen:                   "0.0.0.0:34533",
 		MediaRoot:                "/music",
-		ReadOnly:             true,
-		ConfigDir:            filepath.Join(base, "config"),
-		DataDir:              filepath.Join(base, "data"),
-		CacheDir:             filepath.Join(base, "cache"),
-		ScanInterval:         "6h",
-		EmbeddedCueFormats:   "tak,flac,wv",
-		ReadExternalCue:      false,
-		LossyCueMinMinutes:   30,
-		LosslessCueMinMinutes: 12,
-		DBPath:               filepath.Join(base, "data", "library.db"),
-		UserDBPath:           filepath.Join(base, "data", "user.db"),
-		CoverCacheDir:        filepath.Join(base, "cache", "covers"),
-		TranscodeCacheDir:    filepath.Join(base, "cache", "transcode"),
-		LyricsCacheDir:       filepath.Join(base, "cache", "lyrics"),
-		OnlineLyricsEnabled:  false,
-		OnlineLyricsProvider: "lrclib",
-		LRCLIBBaseURL:        "https://lrclib.net",
-		LyricaBaseURL:        "",
-		LogDir:               filepath.Join(base, "logs"),
-		LogLevel:             "info",
+		ReadOnly:                 true,
+		ConfigDir:                filepath.Join(base, "config"),
+		DataDir:                  filepath.Join(base, "data"),
+		CacheDir:                 filepath.Join(base, "cache"),
+		ScanInterval:             "6h",
+		EmbeddedCueFormats:       "tak,flac,wv",
+		ReadExternalCue:          false,
+		LossyCueMinMinutes:       30,
+		LosslessCueMinMinutes:    12,
+		DBPath:                   filepath.Join(base, "data", "library.db"),
+		UserDBPath:               filepath.Join(base, "data", "user.db"),
+		CoverCacheDir:            filepath.Join(base, "cache", "covers"),
+		TranscodeCacheDir:        filepath.Join(base, "cache", "transcode"),
+		LyricsCacheDir:           filepath.Join(base, "cache", "lyrics"),
+		OnlineLyricsEnabled:      false,
+		OnlineLyricsProvider:     "lrclib",
+		LRCLIBBaseURL:            "https://lrclib.net",
+		LyricaBaseURL:            "",
+		LogDir:                   filepath.Join(base, "logs"),
+		LogLevel:                 "info",
 		TranscodeMode:            TranscodeLossless,
 		TranscodeFormat:          "opus",
 		TranscodeBitRate:         128,

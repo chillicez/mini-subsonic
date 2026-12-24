@@ -81,6 +81,7 @@ func (s *Server) Reload(next config.Config) {
 	warnRestart("media.embedded_cue_formats", old.cfg.EmbeddedCueFormats, next.EmbeddedCueFormats)
 	warnRestart("media.read_external_cue", old.cfg.ReadExternalCue, next.ReadExternalCue)
 	warnRestart("media.lossy_cue_min_minutes", old.cfg.LossyCueMinMinutes, next.LossyCueMinMinutes)
+	warnRestart("media.lossless_cue_min_minutes", old.cfg.LosslessCueMinMinutes, next.LosslessCueMinMinutes)
 
 	merged.LogLevel = next.LogLevel
 	merged.TranscodeMode = next.TranscodeMode

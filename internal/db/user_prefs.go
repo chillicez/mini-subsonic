@@ -89,7 +89,11 @@ func (s *Store) ListBookmarks(username string) ([]BookmarkRecord, error) {
 		return nil, err
 	}
 
-	_, uidToSong, err := s.resolveLibraryTracks()
+	uids := make([]string, 0, len(rawList))
+	for _, r := range rawList {
+		uids = append(uids, r.trackUID)
+	}
+	uidToSong, err := s.resolveTrackUIDsToSongs(uids)
 	if err != nil {
 		return nil, err
 	}
@@ -125,39 +129,89 @@ func (s *Store) resolveItemUID(itemType string, id int64, create bool) (string, 
 		if err != nil || al == nil {
 			return "", err
 		}
-		idx, err := s.loadUserAlbumIndex()
-		if err != nil {
-			return "", err
-		}
-		return s.resolveAlbumUIDWithIndex(idx, *al, create)
+		return s.resolveAlbumUID(*al, create)
 	case "artist":
 		ar, err := s.GetArtistByID(id)
 		if err != nil || ar == nil {
 			return "", err
 		}
-		idx, err := s.loadUserArtistIndex()
-		if err != nil {
-			return "", err
-		}
-		return s.resolveArtistUIDWithIndex(idx, *ar, create)
+		return s.resolveArtistUID(*ar, create)
 	default:
 		return "", nil
 	}
+}
+
+func (s *Store) resolveItemUIDsBatch(itemType string, ids []int64, create bool) ([]string, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	uids := make([]string, 0, len(ids))
+	switch itemType {
+	case "song":
+		songs, err := s.GetSongsByIDs(ids)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range ids {
+			sg, ok := songs[id]
+			if !ok {
+				continue
+			}
+			uid, err := s.ResolveOrCreateTrackUID(sg, create)
+			if err != nil {
+				return nil, err
+			}
+			if uid != "" {
+				uids = append(uids, uid)
+			}
+		}
+	case "album":
+		albums, err := s.GetAlbumsByIDs(ids)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range ids {
+			al, ok := albums[id]
+			if !ok {
+				continue
+			}
+			uid, err := s.resolveAlbumUID(al, create)
+			if err != nil {
+				return nil, err
+			}
+			if uid != "" {
+				uids = append(uids, uid)
+			}
+		}
+	case "artist":
+		artists, err := s.GetArtistsByIDs(ids)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range ids {
+			ar, ok := artists[id]
+			if !ok {
+				continue
+			}
+			uid, err := s.resolveArtistUID(ar, create)
+			if err != nil {
+				return nil, err
+			}
+			if uid != "" {
+				uids = append(uids, uid)
+			}
+		}
+	}
+	return uids, nil
 }
 
 func (s *Store) StarItems(username, itemType string, ids []int64) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	var uids []string
-	for _, id := range ids {
-		uid, err := s.resolveItemUID(itemType, id, true)
-		if err != nil {
-			return err
-		}
-		if uid != "" {
-			uids = append(uids, uid)
-		}
+	uids, err := s.resolveItemUIDsBatch(itemType, ids, true)
+	if err != nil {
+		return err
 	}
 	if len(uids) == 0 {
 		return nil
@@ -192,15 +246,9 @@ func (s *Store) UnstarItems(username, itemType string, ids []int64) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	var uids []string
-	for _, id := range ids {
-		uid, err := s.resolveItemUID(itemType, id, false)
-		if err != nil {
-			return err
-		}
-		if uid != "" {
-			uids = append(uids, uid)
-		}
+	uids, err := s.resolveItemUIDsBatch(itemType, ids, false)
+	if err != nil {
+		return err
 	}
 	if len(uids) == 0 {
 		return nil
@@ -315,6 +363,297 @@ func (s *Store) getPlayStatsUIDMap(username string) (map[string]PlayStat, error)
 		out[uid] = ps
 	}
 	return out, rows.Err()
+}
+
+// GetSongPrefsForIDs fetches starred timestamps, ratings, and play stats only for the given song IDs,
+// avoiding full-library scans on request paths.
+func (s *Store) GetSongPrefsForIDs(username string, songIDs []int64) (map[int64]string, map[int64]int, map[int64]PlayStat, error) {
+	starred := make(map[int64]string)
+	ratings := make(map[int64]int)
+	stats := make(map[int64]PlayStat)
+	if len(songIDs) == 0 {
+		return starred, ratings, stats, nil
+	}
+	songs, err := s.GetSongsByIDs(songIDs)
+	if err != nil || len(songs) == 0 {
+		return starred, ratings, stats, err
+	}
+	uidToSongIDs := make(map[string][]int64, len(songs))
+	uids := make([]string, 0, len(songs))
+	for id, sg := range songs {
+		rp := s.relPath(sg.SourcePath)
+		r, err := s.lookupUserTrackRow(rp, sg)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		if r == nil {
+			continue
+		}
+		if _, exists := uidToSongIDs[r.TrackUID]; !exists {
+			uids = append(uids, r.TrackUID)
+		}
+		uidToSongIDs[r.TrackUID] = append(uidToSongIDs[r.TrackUID], id)
+	}
+	if len(uids) == 0 {
+		return starred, ratings, stats, nil
+	}
+
+	for start := 0; start < len(uids); start += sqlInChunkSize {
+		end := start + sqlInChunkSize
+		if end > len(uids) {
+			end = len(uids)
+		}
+		chunk := uids[start:end]
+		ph := makePlaceholders(len(chunk))
+
+		argsStar := make([]any, 0, len(chunk)+2)
+		argsStar = append(argsStar, username, "song")
+		for _, u := range chunk {
+			argsStar = append(argsStar, u)
+		}
+		rows, err := s.UserDB.Query(
+			`SELECT item_uid, starred_at FROM starred_v2 WHERE username = ? AND item_type = ? AND item_uid IN (`+ph+`)`,
+			argsStar...,
+		)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		for rows.Next() {
+			var uid, ts string
+			if err := rows.Scan(&uid, &ts); err != nil {
+				rows.Close()
+				return nil, nil, nil, err
+			}
+			for _, id := range uidToSongIDs[uid] {
+				starred[id] = ts
+			}
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, nil, nil, err
+		}
+
+		rows, err = s.UserDB.Query(
+			`SELECT item_uid, rating FROM ratings_v2 WHERE username = ? AND item_type = ? AND item_uid IN (`+ph+`)`,
+			argsStar...,
+		)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		for rows.Next() {
+			var uid string
+			var rt int
+			if err := rows.Scan(&uid, &rt); err != nil {
+				rows.Close()
+				return nil, nil, nil, err
+			}
+			for _, id := range uidToSongIDs[uid] {
+				ratings[id] = rt
+			}
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, nil, nil, err
+		}
+
+		argsStats := make([]any, 0, len(chunk)+1)
+		argsStats = append(argsStats, username)
+		for _, u := range chunk {
+			argsStats = append(argsStats, u)
+		}
+		rows, err = s.UserDB.Query(
+			`SELECT track_uid, play_count, first_played_at, last_played_at FROM play_stats_v2 WHERE username = ? AND track_uid IN (`+ph+`)`,
+			argsStats...,
+		)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		for rows.Next() {
+			var uid string
+			var ps PlayStat
+			if err := rows.Scan(&uid, &ps.PlayCount, &ps.FirstPlayedAt, &ps.LastPlayedAt); err != nil {
+				rows.Close()
+				return nil, nil, nil, err
+			}
+			for _, id := range uidToSongIDs[uid] {
+				stats[id] = ps
+			}
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	return starred, ratings, stats, nil
+}
+
+// GetAlbumPrefsForIDs fetches starred timestamps and ratings only for the given album IDs.
+func (s *Store) GetAlbumPrefsForIDs(username string, albumIDs []int64) (map[int64]string, map[int64]int, error) {
+	starred := make(map[int64]string)
+	ratings := make(map[int64]int)
+	if len(albumIDs) == 0 {
+		return starred, ratings, nil
+	}
+	albums, err := s.GetAlbumsByIDs(albumIDs)
+	if err != nil || len(albums) == 0 {
+		return starred, ratings, err
+	}
+	uidToAlbumIDs := make(map[string][]int64, len(albums))
+	uids := make([]string, 0, len(albums))
+	for id, al := range albums {
+		rd := s.relPath(al.DirPath)
+		r, err := s.lookupUserAlbumRow(rd, al)
+		if err != nil {
+			return nil, nil, err
+		}
+		if r == nil {
+			continue
+		}
+		if _, exists := uidToAlbumIDs[r.AlbumUID]; !exists {
+			uids = append(uids, r.AlbumUID)
+		}
+		uidToAlbumIDs[r.AlbumUID] = append(uidToAlbumIDs[r.AlbumUID], id)
+	}
+	if len(uids) == 0 {
+		return starred, ratings, nil
+	}
+	for start := 0; start < len(uids); start += sqlInChunkSize {
+		end := start + sqlInChunkSize
+		if end > len(uids) {
+			end = len(uids)
+		}
+		chunk := uids[start:end]
+		ph := makePlaceholders(len(chunk))
+		args := make([]any, 0, len(chunk)+2)
+		args = append(args, username, "album")
+		for _, u := range chunk {
+			args = append(args, u)
+		}
+		rows, err := s.UserDB.Query(
+			`SELECT item_uid, starred_at FROM starred_v2 WHERE username = ? AND item_type = ? AND item_uid IN (`+ph+`)`,
+			args...,
+		)
+		if err != nil {
+			return nil, nil, err
+		}
+		for rows.Next() {
+			var uid, ts string
+			if err := rows.Scan(&uid, &ts); err != nil {
+				rows.Close()
+				return nil, nil, err
+			}
+			for _, id := range uidToAlbumIDs[uid] {
+				starred[id] = ts
+			}
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, nil, err
+		}
+
+		rows, err = s.UserDB.Query(
+			`SELECT item_uid, rating FROM ratings_v2 WHERE username = ? AND item_type = ? AND item_uid IN (`+ph+`)`,
+			args...,
+		)
+		if err != nil {
+			return nil, nil, err
+		}
+		for rows.Next() {
+			var uid string
+			var rt int
+			if err := rows.Scan(&uid, &rt); err != nil {
+				rows.Close()
+				return nil, nil, err
+			}
+			for _, id := range uidToAlbumIDs[uid] {
+				ratings[id] = rt
+			}
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	return starred, ratings, nil
+}
+
+// GetArtistPrefsForIDs fetches starred timestamps and ratings only for the given artist IDs.
+func (s *Store) GetArtistPrefsForIDs(username string, artistIDs []int64) (map[int64]string, map[int64]int, error) {
+	starred := make(map[int64]string)
+	ratings := make(map[int64]int)
+	if len(artistIDs) == 0 {
+		return starred, ratings, nil
+	}
+	starUIDs, err := s.getStarredUIDMap(username, "artist")
+	if err != nil {
+		return nil, nil, err
+	}
+	rateUIDs, err := s.getRatingsUIDMap(username, "artist")
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(starUIDs) == 0 && len(rateUIDs) == 0 {
+		return starred, ratings, nil
+	}
+	artists, err := s.GetArtistsByIDs(artistIDs)
+	if err != nil || len(artists) == 0 {
+		return starred, ratings, err
+	}
+	normToIDs := make(map[string][]int64, len(artists))
+	norms := make([]string, 0, len(artists))
+	for id, ar := range artists {
+		nn := NormalizeMeta(ar.Name)
+		if _, exists := normToIDs[nn]; !exists {
+			norms = append(norms, nn)
+		}
+		normToIDs[nn] = append(normToIDs[nn], id)
+	}
+	for start := 0; start < len(norms); start += sqlInChunkSize {
+		end := start + sqlInChunkSize
+		if end > len(norms) {
+			end = len(norms)
+		}
+		chunk := norms[start:end]
+		args := make([]any, len(chunk))
+		for i, n := range chunk {
+			args[i] = n
+		}
+		rows, err := s.UserDB.Query(
+			`SELECT artist_uid, norm_name FROM user_artists WHERE norm_name IN (`+makePlaceholders(len(chunk))+`)`,
+			args...,
+		)
+		if err != nil {
+			return nil, nil, err
+		}
+		for rows.Next() {
+			var uid, nn string
+			if err := rows.Scan(&uid, &nn); err != nil {
+				rows.Close()
+				return nil, nil, err
+			}
+			if ts, ok := starUIDs[uid]; ok {
+				for _, id := range normToIDs[nn] {
+					starred[id] = ts
+				}
+			}
+			if rt, ok := rateUIDs[uid]; ok {
+				for _, id := range normToIDs[nn] {
+					ratings[id] = rt
+				}
+			}
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	return starred, ratings, nil
 }
 
 // GetStarredIDMap resolves a user's starred items into current library.db IDs -> starred_at.
@@ -453,7 +792,11 @@ func (s *Store) ListStarredAlbums(username string, limit, offset int) ([]AlbumRe
 	if err != nil || len(uidMap) == 0 {
 		return nil, err
 	}
-	_, uidToAlbum, err := s.resolveLibraryAlbums()
+	uids := make([]string, 0, len(uidMap))
+	for uid := range uidMap {
+		uids = append(uids, uid)
+	}
+	uidToAlbum, err := s.resolveAlbumUIDsToAlbums(uids)
 	if err != nil {
 		return nil, err
 	}
@@ -481,7 +824,11 @@ func (s *Store) ListStarredSongs(username string) ([]SongRecord, error) {
 	if err != nil || len(uidMap) == 0 {
 		return nil, err
 	}
-	_, uidToSong, err := s.resolveLibraryTracks()
+	uids := make([]string, 0, len(uidMap))
+	for uid := range uidMap {
+		uids = append(uids, uid)
+	}
+	uidToSong, err := s.resolveTrackUIDsToSongs(uids)
 	if err != nil {
 		return nil, err
 	}

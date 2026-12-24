@@ -274,6 +274,7 @@ func runServe(args []string) {
 		"scan_interval", interval.String(),
 		"read_external_cue", cfg.ReadExternalCue,
 		"lossy_cue_min_minutes", cfg.LossyCueMinMinutes,
+		"lossless_cue_min_minutes", cfg.LosslessCueMinMinutes,
 	)
 
 	if err := httpServer.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -421,6 +422,10 @@ func runUser(args []string) {
 		}
 		if !passwordSet && !*clearPwd {
 			fmt.Fprintln(os.Stderr, "error: passwd requires either -password <pwd> or -clear (refusing to silently clear password)")
+			os.Exit(2)
+		}
+		if passwordSet && *clearPwd {
+			fmt.Fprintln(os.Stderr, "error: -password and -clear are mutually exclusive")
 			os.Exit(2)
 		}
 		newPwd := *password

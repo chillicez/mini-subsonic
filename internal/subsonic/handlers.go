@@ -406,6 +406,9 @@ func (s *Server) toChild(sg db.SongRecord, coverID string, whitelisted bool) Chi
 				c.TranscodedSuffix = sg.Suffix
 				c.TranscodedContentType = sg.ContentType
 			}
+		} else if cfg.TranscodeMode == config.TranscodeAll && sg.IsCueTrack && !isLosslessSong(sg) && s.shouldSkipLossyReencode(sg) {
+			c.TranscodedSuffix = sg.Suffix
+			c.TranscodedContentType = sg.ContentType
 		} else {
 			c.TranscodedSuffix, c.TranscodedContentType = targetTranscodeType(cfg.TranscodeFormat)
 		}

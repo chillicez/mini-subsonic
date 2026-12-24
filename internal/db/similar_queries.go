@@ -172,10 +172,6 @@ func (s *Store) ListSongsByYearRangePivot(fromYear, toYear int, pivotID int64, l
 		return nil, nil
 	}
 	queryPart := func(op string, lim int) ([]SongRecord, error) {
-		var (
-			rowsRows *SongRecord
-			_        = rowsRows
-		)
 		if fromYear > 0 && toYear > 0 {
 			rows, err := s.DB.Query(`
 				SELECT `+similarSongCols+`

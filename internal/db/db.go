@@ -82,6 +82,11 @@ CREATE INDEX IF NOT EXISTS idx_songs_artist_id     ON songs(artist_id);
 CREATE INDEX IF NOT EXISTS idx_songs_source_path   ON songs(source_path);
 CREATE INDEX IF NOT EXISTS idx_songs_genre_id      ON songs(genre COLLATE NOCASE, id);
 CREATE INDEX IF NOT EXISTS idx_songs_year          ON songs(year);
+CREATE INDEX IF NOT EXISTS idx_songs_title_nocase  ON songs(title COLLATE NOCASE);
+CREATE INDEX IF NOT EXISTS idx_songs_artist_nocase ON songs(artist COLLATE NOCASE);
+CREATE INDEX IF NOT EXISTS idx_songs_album_artist_nocase ON songs(album_artist COLLATE NOCASE);
+CREATE INDEX IF NOT EXISTS idx_songs_content_fp    ON songs(content_fp);
+CREATE INDEX IF NOT EXISTS idx_songs_mbid          ON songs(mbid);
 `
 
 const userSchemaSQL = `
@@ -287,6 +292,8 @@ CREATE INDEX IF NOT EXISTS idx_user_tracks_fp       ON user_tracks(content_fp);
 CREATE INDEX IF NOT EXISTS idx_user_tracks_path     ON user_tracks(rel_path, cue_index);
 CREATE INDEX IF NOT EXISTS idx_user_tracks_norm     ON user_tracks(norm_title, norm_album, norm_artist);
 CREATE INDEX IF NOT EXISTS idx_user_albums_dir      ON user_albums(rel_dir);
+CREATE INDEX IF NOT EXISTS idx_user_albums_cover    ON user_albums(cover_hash);
+CREATE INDEX IF NOT EXISTS idx_user_albums_norm     ON user_albums(norm_name, norm_artist);
 CREATE INDEX IF NOT EXISTS idx_user_artists_norm    ON user_artists(norm_name);
 CREATE INDEX IF NOT EXISTS idx_bookmarks_v2_user    ON bookmarks_v2(username);
 CREATE INDEX IF NOT EXISTS idx_starred_v2_user_type ON starred_v2(username, item_type);
@@ -360,7 +367,9 @@ func OpenUserDBOnly(userDBPath string) (*Store, error) {
 		return nil, fmt.Errorf("migrate user schema: %w", err)
 	}
 	_ = os.Chmod(userDBPath, 0o600)
-	return &Store{UserDB: userDB}, nil
+	st := &Store{UserDB: userDB}
+	st.migrateLegacyUserTables()
+	return st, nil
 }
 
 // OpenWithUserDB opens separate SQLite databases for media library metadata and user data.

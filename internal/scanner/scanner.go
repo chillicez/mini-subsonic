@@ -161,7 +161,11 @@ func scanFingerprint(opts ScanOptions) string {
 		formats = append(formats, f)
 	}
 	sort.Strings(formats)
-	return "v" + scanSchemaVersion + "|cue=" + strings.Join(formats, ",") + "|extcue=" + strconv.FormatBool(opts.ReadExternalCue) + "|lossycue=" + strconv.Itoa(opts.LossyCueMinMinutes) + "|losslesscue=" + strconv.Itoa(opts.LosslessCueMinMinutes)
+	fp := "v" + scanSchemaVersion + "|cue=" + strings.Join(formats, ",") + "|extcue=" + strconv.FormatBool(opts.ReadExternalCue) + "|lossycue=" + strconv.Itoa(opts.LossyCueMinMinutes)
+	if opts.ReadExternalCue {
+		fp += "|losslesscue=" + strconv.Itoa(opts.LosslessCueMinMinutes)
+	}
+	return fp
 }
 
 // FullScan scans the media library into SQLite.
@@ -440,8 +444,10 @@ func FullScan(store *db.Store, mediaRoot string, opts ScanOptions) (*ScanSummary
 		if err != nil {
 			return nil, fmt.Errorf("prune and recompute: %w", err)
 		}
-		if b, err := json.Marshal(nextSigs); err == nil {
-			_ = db.SetMeta(pruneTx, metaDirSidecarSigs, string(b))
+		if b, err := json.Marshal(nextSigs); err != nil {
+			slog.Warn("marshal dir sidecar sigs failed", "err", err)
+		} else if err := db.SetMeta(pruneTx, metaDirSidecarSigs, string(b)); err != nil {
+			slog.Warn("save dir sidecar sigs failed", "err", err)
 		}
 		if err := db.SetMeta(pruneTx, metaScanFingerprint, fingerprint); err != nil {
 			return nil, fmt.Errorf("save scan fingerprint: %w", err)
@@ -450,15 +456,23 @@ func FullScan(store *db.Store, mediaRoot string, opts ScanOptions) (*ScanSummary
 			return nil, fmt.Errorf("commit prune tx: %w", err)
 		}
 		summary.DeletedSongs = deleted
+		store.HealUserIdentities()
 	} else if sigsChanged || len(prevSigs) != len(nextSigs) {
 		// Persist sidecar signature baseline even on clean incremental scans so future
 		// in-place cover.jpg or external .cue replacements are detected reliably.
 		sigTx, err := store.DB.Begin()
-		if err == nil {
-			if b, mErr := json.Marshal(nextSigs); mErr == nil {
-				_ = db.SetMeta(sigTx, metaDirSidecarSigs, string(b))
+		if err != nil {
+			slog.Warn("begin sidecar sig baseline tx failed", "err", err)
+		} else {
+			if b, mErr := json.Marshal(nextSigs); mErr != nil {
+				slog.Warn("marshal sidecar sig baseline failed", "err", mErr)
+				_ = sigTx.Rollback()
+			} else if sErr := db.SetMeta(sigTx, metaDirSidecarSigs, string(b)); sErr != nil {
+				slog.Warn("save sidecar sig baseline failed", "err", sErr)
+				_ = sigTx.Rollback()
+			} else if cErr := sigTx.Commit(); cErr != nil {
+				slog.Warn("commit sidecar sig baseline failed", "err", cErr)
 			}
-			_ = sigTx.Commit()
 		}
 	}
 
@@ -740,10 +754,10 @@ func buildPendingSongs(fpath string, mtime, fileSize int64, p *ProbeResult, opts
 	}
 
 	// 2. Untagged lossless file without embedded CUE:
-	//    Optionally look up external .cue (<stem>.cue -> <filename>.cue) matching this exact file.
+	//    Optionally look up external .cue (<filename>.cue -> <stem>.cue, target <filename> -> <stem>.wav).
 	if isLosslessProbe(p) && !hasCoreTags(p) {
 		if opts.ReadExternalCue {
-			if cueFile, sheet, ok := findMatchingExternalCue(fpath, p.DurationSec); ok {
+			if cueFile, sheet, ok := findMatchingExternalCue(fpath, p.DurationSec, true); ok {
 				slog.Info("scan matched external CUE for untagged lossless file",
 					"path", fpath,
 					"cue_path", cueFile,
@@ -763,7 +777,7 @@ func buildPendingSongs(fpath string, mtime, fileSize int64, p *ProbeResult, opts
 	// 2.5 Tagged lossless file >= LosslessCueMinMinutes (e.g. whole-disc image with junk title tag):
 	//     allow matching external multi-track .cue (<filename>.cue -> <stem>.cue, target <filename> -> <stem>.wav).
 	if isLosslessProbe(p) && opts.ReadExternalCue && opts.LosslessCueMinMinutes > 0 && p.DurationSec >= float64(opts.LosslessCueMinMinutes)*60 {
-		if cueFile, sheet, ok := findMatchingExternalCue(fpath, p.DurationSec); ok && len(sheet.Tracks) > 1 {
+		if cueFile, sheet, ok := findMatchingExternalCue(fpath, p.DurationSec, true); ok && len(sheet.Tracks) > 1 {
 			slog.Info("scan matched external CUE for long lossless file",
 				"path", fpath,
 				"cue_path", cueFile,
@@ -775,7 +789,7 @@ func buildPendingSongs(fpath string, mtime, fileSize int64, p *ProbeResult, opts
 	}
 	// 3. Long lossy mix (> X minutes): automatically look for a matching single-FILE multi-track CUE.
 	if !isLosslessProbe(p) && opts.LossyCueMinMinutes > 0 && p.DurationSec > float64(opts.LossyCueMinMinutes)*60 {
-		if cueFile, sheet, ok := findMatchingExternalCue(fpath, p.DurationSec); ok && len(sheet.Tracks) > 1 {
+		if cueFile, sheet, ok := findMatchingExternalCue(fpath, p.DurationSec, false); ok && len(sheet.Tracks) > 1 {
 			slog.Info("scan matched external CUE for long lossy mix",
 				"path", fpath,
 				"cue_path", cueFile,

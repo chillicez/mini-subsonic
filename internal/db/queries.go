@@ -3,6 +3,7 @@ package db
 import (
 	"database/sql"
 	"fmt"
+	"math/rand/v2"
 	"strings"
 )
 
@@ -480,25 +481,216 @@ func (s *Store) ListRandomSongs(size int, genre string, fromYear, toYear int) ([
 		where = append(where, "year <= ?")
 		args = append(args, toYear)
 	}
-	q := `
-		SELECT id, album_id, artist_id, source_path, cue_index, track_no, disc_no,
-		       title, artist, album, album_artist, year, genre,
-		       duration_sec, start_sec, end_sec, is_cue_track,
-		       suffix, bit_rate, sample_rate, channels, size_bytes, content_type, file_mtime, created_at, content_fp, mbid
-		FROM songs
-	`
+	q := `SELECT id FROM songs`
 	if len(where) > 0 {
 		q += " WHERE " + strings.Join(where, " AND ")
 	}
-	q += " ORDER BY RANDOM() LIMIT ?"
-	args = append(args, size)
-
 	rows, err := s.DB.Query(q, args...)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	return scanSongs(rows)
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	n := len(ids)
+	pick := size
+	if pick > n {
+		pick = n
+	}
+	// Partial Fisher-Yates shuffle for uniform sampling without ORDER BY RANDOM() table sort.
+	for i := 0; i < pick; i++ {
+		j := i + rand.IntN(n-i)
+		ids[i], ids[j] = ids[j], ids[i]
+	}
+	picked := ids[:pick]
+	byID, err := s.GetSongsByIDs(picked)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]SongRecord, 0, len(picked))
+	for _, id := range picked {
+		if sg, ok := byID[id]; ok {
+			out = append(out, sg)
+		}
+	}
+	return out, nil
+}
+
+const sqlInChunkSize = 500
+
+func makePlaceholders(n int) string {
+	if n <= 0 {
+		return ""
+	}
+	return strings.Repeat("?,", n-1) + "?"
+}
+
+// GetSongsByIDs fetches songs in batches using primary-key IN (...) queries.
+func (s *Store) GetSongsByIDs(ids []int64) (map[int64]SongRecord, error) {
+	out := make(map[int64]SongRecord, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	seen := make(map[int64]struct{}, len(ids))
+	unique := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if id <= 0 {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		unique = append(unique, id)
+	}
+	for start := 0; start < len(unique); start += sqlInChunkSize {
+		end := start + sqlInChunkSize
+		if end > len(unique) {
+			end = len(unique)
+		}
+		chunk := unique[start:end]
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
+		}
+		rows, err := s.DB.Query(`
+			SELECT id, album_id, artist_id, source_path, cue_index, track_no, disc_no,
+			       title, artist, album, album_artist, year, genre,
+			       duration_sec, start_sec, end_sec, is_cue_track,
+			       suffix, bit_rate, sample_rate, channels, size_bytes, content_type, file_mtime, created_at, content_fp, mbid
+			FROM songs
+			WHERE id IN (`+makePlaceholders(len(chunk))+`)
+		`, args...)
+		if err != nil {
+			return nil, err
+		}
+		batch, err := scanSongs(rows)
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+		for _, sg := range batch {
+			out[sg.ID] = sg
+		}
+	}
+	return out, nil
+}
+
+// GetAlbumsByIDs fetches albums in batches using primary-key IN (...) queries.
+func (s *Store) GetAlbumsByIDs(ids []int64) (map[int64]AlbumRecord, error) {
+	out := make(map[int64]AlbumRecord, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	seen := make(map[int64]struct{}, len(ids))
+	unique := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if id <= 0 {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		unique = append(unique, id)
+	}
+	for start := 0; start < len(unique); start += sqlInChunkSize {
+		end := start + sqlInChunkSize
+		if end > len(unique) {
+			end = len(unique)
+		}
+		chunk := unique[start:end]
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
+		}
+		rows, err := s.DB.Query(`
+			SELECT id, artist_id, name, artist_name, dir_path, year, genre,
+			       cover_source_type, cover_source_path, cover_hash, song_count, duration_sec, created_at
+			FROM albums
+			WHERE id IN (`+makePlaceholders(len(chunk))+`)
+		`, args...)
+		if err != nil {
+			return nil, err
+		}
+		batch, err := scanAlbums(rows)
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+		for _, a := range batch {
+			out[a.ID] = a
+		}
+	}
+	return out, nil
+}
+
+// GetArtistsByIDs fetches artists in batches using primary-key IN (...) queries.
+func (s *Store) GetArtistsByIDs(ids []int64) (map[int64]ArtistRecord, error) {
+	out := make(map[int64]ArtistRecord, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	seen := make(map[int64]struct{}, len(ids))
+	unique := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if id <= 0 {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		unique = append(unique, id)
+	}
+	for start := 0; start < len(unique); start += sqlInChunkSize {
+		end := start + sqlInChunkSize
+		if end > len(unique) {
+			end = len(unique)
+		}
+		chunk := unique[start:end]
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
+		}
+		rows, err := s.DB.Query(`
+			SELECT id, name, album_count
+			FROM artists
+			WHERE id IN (`+makePlaceholders(len(chunk))+`)
+		`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var a ArtistRecord
+			if err := rows.Scan(&a.ID, &a.Name, &a.AlbumCount); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out[a.ID] = a
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 func scanSongs(rows *sql.Rows) ([]SongRecord, error) {
@@ -535,7 +727,7 @@ func (s *Store) FindSongByArtistTitle(artist, title string) (*SongRecord, error)
 			       duration_sec, start_sec, end_sec, is_cue_track,
 			       suffix, bit_rate, sample_rate, channels, size_bytes, content_type, file_mtime, created_at, content_fp, mbid
 			FROM songs
-			WHERE LOWER(title) = LOWER(?) AND LOWER(artist) = LOWER(?)
+			WHERE title = ? COLLATE NOCASE AND artist = ? COLLATE NOCASE
 			LIMIT 1
 		`, title, artist)
 	} else {
@@ -545,7 +737,7 @@ func (s *Store) FindSongByArtistTitle(artist, title string) (*SongRecord, error)
 			       duration_sec, start_sec, end_sec, is_cue_track,
 			       suffix, bit_rate, sample_rate, channels, size_bytes, content_type, file_mtime, created_at, content_fp, mbid
 			FROM songs
-			WHERE LOWER(title) = LOWER(?)
+			WHERE title = ? COLLATE NOCASE
 			LIMIT 1
 		`, title)
 	}

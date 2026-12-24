@@ -281,7 +281,7 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 
 	// Intercept lossy-to-lossless/unsupported stream requests to prevent 3-4x bandwidth/cache bloat
 	// (e.g. clients requesting format=flac/wav/mpc for lossy sources).
-	if !isLosslessSong(*song) && isDisallowedLossyTarget(reqFormat, isMpc) {
+	if !isLosslessSong(*song) && isDisallowedLossyTarget(reqFormat, song.Suffix, isMpc) {
 		if isMpc {
 			if whitelisted {
 				reqFormat = s.currentCfg().TranscodeMpcFormat
@@ -306,8 +306,9 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 
 	// Skip lossy-to-lossy re-encoding when source bitrate is below TranscodeLossyMinBitRate
 	// (exempting .mpc, same-format lossy CUE stream-copy slices, and timeOffset seeks).
+	noDownscale := maxBitRate <= 0 || (song.BitRate > 0 && maxBitRate >= song.BitRate)
 	isSameFormatLossyCueCopy := song.IsCueTrack && !isLosslessSong(*song) &&
-		(reqFormat == "" || reqFormat == "raw" || (strings.EqualFold(reqFormat, song.Suffix) && (maxBitRate <= 0 || (song.BitRate > 0 && maxBitRate >= song.BitRate))))
+		(reqFormat == "raw" || ((reqFormat == "" || strings.EqualFold(reqFormat, song.Suffix)) && noDownscale))
 	wantsLossyReencode := !isLosslessSong(*song) && !isMpc && timeOffset == 0 && !isSameFormatLossyCueCopy &&
 		((reqFormat != "" && reqFormat != "raw") || (maxBitRate > 0 && (song.BitRate == 0 || maxBitRate < song.BitRate)))
 	if wantsLossyReencode && s.shouldSkipLossyReencode(*song) {
@@ -317,13 +318,23 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 			reqFormat = ""
 		}
 		maxBitRate = 0
+		noDownscale = true
 	}
+
+	// When a client requests a lower maxBitRate on a lossy source without specifying format,
+	// transcode using the configured transcode format instead of silently stream-copying.
+	if !isLosslessSong(*song) && reqFormat == "" && maxBitRate > 0 && (song.BitRate == 0 || maxBitRate < song.BitRate) {
+		reqFormat = s.currentCfg().TranscodeFormat
+	}
+
+	sameFormatDirect := !song.IsCueTrack && !needsLosslessDecode(song.Suffix) && !isMpc && timeOffset == 0 &&
+		reqFormat != "" && strings.EqualFold(reqFormat, song.Suffix) && noDownscale
 
 	needsSliceOrTranscode := song.IsCueTrack ||
 		needsLosslessDecode(song.Suffix) ||
 		isMpc ||
 		timeOffset > 0 ||
-		(reqFormat != "" && reqFormat != "raw") ||
+		(!sameFormatDirect && reqFormat != "" && reqFormat != "raw") ||
 		(maxBitRate > 0 && (song.BitRate == 0 || maxBitRate < song.BitRate))
 
 	// Record sticky delivery decision on actual GET requests.
@@ -639,9 +650,13 @@ func isStreamCopyArgs(args []string) bool {
 
 // isDisallowedLossyTarget rejects lossless and unknown/unsupported targets (e.g. flac, wav, ogg, wma,
 // mpc) for lossy source files so they never fall through to FLAC.
-func isDisallowedLossyTarget(reqFormat string, _ bool) bool {
+// Same-suffix targets are permitted unless forceCompatTranscode is true (e.g. .mpc when mpc_format != "mpc").
+func isDisallowedLossyTarget(reqFormat, sourceSuffix string, forceCompatTranscode bool) bool {
 	f := strings.ToLower(strings.TrimSpace(reqFormat))
 	if f == "" || f == "raw" {
+		return false
+	}
+	if !forceCompatTranscode && sourceSuffix != "" && strings.EqualFold(f, strings.TrimSpace(sourceSuffix)) {
 		return false
 	}
 	switch f {
@@ -675,7 +690,7 @@ func selectStreamProfile(song *db.SongRecord, reqFormat string, maxBitRate int) 
 	if song != nil && !isLosslessSong(*song) {
 		sameFmt := reqFormat != "" && strings.EqualFold(reqFormat, song.Suffix)
 		noDownscale := maxBitRate <= 0 || (song.BitRate > 0 && maxBitRate >= song.BitRate)
-		if reqFormat == "" || reqFormat == "raw" || (sameFmt && noDownscale) {
+		if reqFormat == "raw" || ((reqFormat == "" || sameFmt) && noDownscale) {
 			mux, args, _, ct := selectLossyCopyProfile(song)
 			return mux, args, ct
 		}

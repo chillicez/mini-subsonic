@@ -1,5 +1,49 @@
 # Changelog
 
+## 0.10.3 (2026-12-25)
+
+### 中文
+- **播放、转码与预缓存正确性修复**：
+  - 修复 CUE 下一曲预取（`scheduleNextCueTrackPrefetch`）构建缓存时仍传原始 `maxBitRate` 而非归零后 `nextCacheBR` 导致的缓存键错位与重复转码问题（日志同步改打 `nextCacheBR`）。
+  - 修复非白名单 + `mode=all` + 码率低于 `lossy_min_bitrate` 的有损 CUE 分轨在 `toChild` 中仍申报目标转码格式、与实际源格式流复制不一致的问题。
+  - 修复客户端仅传 `maxBitRate`（不传 `format`）请求高码率有损源降码率时被忽略并直接流复制的问题：现在会按 `transcode.format` + `maxBitRate` 正常降码率转码。
+  - 修复 `isDisallowedLossyTarget` 误拦截 `mpc_format="mpc"` 下显式 `format=mpc` 请求的回归：当无需兼容转码且目标与源后缀一致时允许直出/流复制；同时保留有损源误请求 `flac` 等不支持格式时按 `transcode.format/bitrate` 兜底转码的规则。
+  - `download` `HEAD` 补充覆盖“已开启在线歌词且格式支持 remux”的场景，不再承诺原文件 `Content-Length`。
+- **数据库查询与跨库身份解析性能优化**：
+  - **请求路径按需查询用户偏好**：新增 `GetSongPrefsForIDs` / `GetAlbumPrefsForIDs` / `GetArtistPrefsForIDs` 与批量 `GetSongsByIDs` / `GetAlbumsByIDs` / `GetArtistsByIDs`，`enrich*`、`handleScrobble` 与 `ListTopSongsByArtist` 不再反复全表加载 `songs` 与 `user_tracks`。
+  - **索引化 UID 解析与批量自愈**：`ResolveOrCreateTrackUID`、`resolveAlbumUID`、`resolveArtistUID` 改为基于 SQLite 索引的逐级查询（命中 `idx_user_tracks_mbid`/`fp`/`path`/`norm` 与新增 `idx_user_albums_cover`/`norm`），消除 `user_tracks` 全表加载；读路径不再写入 `user.db`，改为扫库后通过 `HealUserIdentities()` 批量事务自愈（track/album/artist 统一批量化）。
+  - **跨库列表与歌单去全表化**：新增 `resolveTrackUIDsToSongs` 与 `resolveAlbumUIDsToAlbums`，优化 `ListPlaylists`（消除 N+1）、`GetPlaylist`、`ReplacePlaylistSongs` / `UpdatePlaylist`、`GetPlayQueue`、`ListBookmarks`、`ListStarred*`、`ListFrequentAlbums`、`ListRecentAlbums`、`ListHighestRatedAlbums`。
+  - **SQL 索引与随机曲目优化**：新增 `songs` 的 `title`/`artist`/`album_artist`（`COLLATE NOCASE`）、`content_fp`、`mbid` 索引；`FindSongByArtistTitle` 改用 `COLLATE NOCASE` 命中索引；`ListRandomSongs` 改为索引扫描 `id` + 局部 Fisher-Yates 洗牌 + 主键批量拉取，消除 `ORDER BY RANDOM()` 全表排序。
+- **扫描器、配置、CLI 与代码清理**：
+  - 外置 CUE 匹配重构为单次读取解析每个候选 `.cue`；`<stem>.wav` 回退仅对无损源生效，且同目录已存在真实 `<stem>.wav` 时跳过 `.flac`/`.ape` 等的 `.wav` 回退，避免重复拆轨。
+  - `scanFingerprint` 仅在 `read_external_cue=true` 时纳入 `losslesscue=<N>`，避免关闭外置 CUE 时修改阈值触发全库重扫；补齐 `dir_sidecar_sigs` 落盘失败的告警日志。
+  - `Reload` 补充 `media.lossless_cue_min_minutes` 需重启告警，启动日志补充该字段。
+  - `isUnknownArtist` 改为同时检查 `Artist` 与 `AlbumArtist`（两者均未知时才忽略 scrobble），避免误忽略合辑曲目统计。
+  - `probeCache` singleflight 等待者支持监听 `ctx.Done()`，leader 补齐 panic `recover()`，返回克隆的 `Tags` 防止外部修改污染缓存。
+  - `OpenUserDBOnly` 补齐旧表迁移；`user passwd` 拒绝同时传入 `-password` 与 `-clear`。
+  - 清理 `loadLocalAndCachedLyrics`、`similar.go` 冗余分支、`rowsRows` 等死代码，执行 `gofmt`，新增 `0.10.3` 回归测试，统一 `ServerVersion` 为 `0.10.3`。
+
+### English
+- **Streaming, Transcoding & Prefetch Fixes**:
+  - Fixed CUE next-track prefetch (`scheduleNextCueTrackPrefetch`) passing raw `maxBitRate` instead of normalized `nextCacheBR` when building cache files, eliminating cache key mismatches and duplicate ffmpeg runs.
+  - Fixed `toChild` vs `handleStream` mismatch for low-bitrate lossy CUE tracks under `mode=all` (now advertises source format stream-copy when below `lossy_min_bitrate`).
+  - Fixed lossy downscale requests specifying only `maxBitRate` (without `format`) being silently stream-copied; they now transcode using `transcode.format` at `maxBitRate`.
+  - Fixed `isDisallowedLossyTarget` rejecting `format=mpc` when `mpc_format="mpc"` by allowing same-suffix targets when compatibility transcoding is not forced.
+  - Updated `download` `HEAD` to omit original `Content-Length` on remuxable formats when online lyrics lookup is enabled.
+- **Database & Cross-DB Identity Performance**:
+  - Added scoped `GetSongPrefsForIDs`, `GetAlbumPrefsForIDs`, `GetArtistPrefsForIDs`, and batched `Get*ByIDs` queries so request-path enrichment no longer performs repeated full-library resolves.
+  - Switched `ResolveOrCreateTrackUID` / `resolveAlbumUID` / `resolveArtistUID` to indexed SQLite lookups; moved identity self-healing out of read paths into post-scan batched `HealUserIdentities()`.
+  - Added indexed `resolveTrackUIDsToSongs` / `resolveAlbumUIDsToAlbums` for playlists (eliminating `ListPlaylists` N+1), play queue, bookmarks, starred lists, and frequent/recent/highest-rated albums.
+  - Added `COLLATE NOCASE`, `content_fp`, and `mbid` indexes on `songs` and `cover_hash`/`norm` indexes on `user_albums`; switched `FindSongByArtistTitle` to `COLLATE NOCASE` and `ListRandomSongs` to index-only ID sampling + Fisher-Yates shuffle.
+- **Scanner, Config, CLI & Cleanup**:
+  - Single-pass external `.cue` parsing; restricted `<stem>.wav` fallback to lossless sources only and skipped fallback when `<stem>.wav` coexists in the directory.
+  - Included `losslesscue=<N>` in `scanFingerprint` only when `read_external_cue=true`; logged `dir_sidecar_sigs` persistence errors.
+  - Added `media.lossless_cue_min_minutes` to `Reload` restart-required warnings and startup logs.
+  - Updated unknown-artist scrobble filter to require both `Artist` and `AlbumArtist` to be unknown.
+  - Hardened `probeCache` singleflight with `ctx.Done()` cancellation, panic recovery, and cloned `Tags`.
+  - Added legacy table migration in `OpenUserDBOnly` and mutual-exclusion check for `user passwd -password` + `-clear`.
+  - Removed dead code (`loadLocalAndCachedLyrics`, duplicate `similar.go` branch, unused `rowsRows`), ran `gofmt`, added `0.10.3` regression tests, and bumped `ServerVersion` to `0.10.3`.
+
 ## 0.10.2 (2026-12-24)
 
 ### 中文

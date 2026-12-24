@@ -57,13 +57,16 @@ func (s *Server) downloadDirectFile(w http.ResponseWriter, r *http.Request, song
 		// If an external or cached .lrc exists and this format supports remuxing, GET will embed LYRICS
 		// and change the byte length, so avoid promising the original file Content-Length on HEAD.
 		if _, _, canRemux := remuxFormatForDirectLyrics(song.Suffix); canRemux {
-			hasLRC := findExternalLRC(song) != ""
-			if !hasLRC {
+			mayRemux := findExternalLRC(song) != ""
+			if !mayRemux {
 				if cached, modTime, ok := s.readCachedLyricsMeta(song); ok && !s.shouldRefreshCachedLyrics(cached, modTime) && cached != "" {
-					hasLRC = true
+					mayRemux = true
 				}
 			}
-			if hasLRC {
+			if !mayRemux && s.runtime().cfg.OnlineLyricsEnabled && s.runtime().lyricsProvider != nil {
+				mayRemux = true
+			}
+			if mayRemux {
 				w.Header().Set("Content-Type", song.ContentType)
 				setAttachmentHeader(w, filename)
 				w.Header().Set("Cache-Control", "no-store")

@@ -24,17 +24,17 @@ import (
 )
 
 const (
-	onlineLyricsUserAgent      = "mini-subsonic/" + ServerVersion + " (https://github.com/chillicez/mini-subsonic)"
-	onlineLyricsTotalTimeout   = 8 * time.Second
-	onlineLyricsRequestTimeout = 5 * time.Second
-	lyricaTotalTimeout         = 20 * time.Second
-	lyricaRequestTimeout       = 12 * time.Second
+	onlineLyricsUserAgent                 = "mini-subsonic/" + ServerVersion + " (https://github.com/chillicez/mini-subsonic)"
+	onlineLyricsTotalTimeout              = 8 * time.Second
+	onlineLyricsRequestTimeout            = 5 * time.Second
+	lyricaTotalTimeout                    = 20 * time.Second
+	lyricaRequestTimeout                  = 12 * time.Second
 	onlineLyricsMissTTL                   = 7 * 24 * time.Hour  // 7 days for non-instrumental tracks
 	onlineLyricsPlainRefreshTTL           = 7 * 24 * time.Hour  // 7 days before re-checking cached plain lyrics for synced upgrade
 	onlineLyricsSyncedRefreshTTL          = 90 * 24 * time.Hour // 90 days before re-checking cached synced lyrics for a better version
 	onlineLyricsPlainUpgradeMinSimilarity = 0.70                // minimum bigram Dice similarity to replace cached lyrics
-	lrclibSyncedDurTolerance   = 5.0  // seconds: strict for synced LRC timestamps
-	lrclibPlainDurTolerance    = 60.0 // seconds: relaxed for unsynced plain lyrics
+	lrclibSyncedDurTolerance              = 5.0                 // seconds: strict for synced LRC timestamps
+	lrclibPlainDurTolerance               = 60.0                // seconds: relaxed for unsynced plain lyrics
 )
 
 var (

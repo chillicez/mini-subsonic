@@ -446,9 +446,9 @@ func (s *Server) maybeScheduleNextCuePrefetch(r *http.Request, user, client stri
 			"next_song_id", nextSong.ID,
 			"next_title", nextSong.Title,
 			"format", nextOutFormat,
-			"bitrate_kbps", maxBitRate,
+			"bitrate_kbps", nextCacheBR,
 		)
-		if _, _, err := s.ensureTranscodedCacheFile(nextSong, nextOutFormat, nextCodecArgs, maxBitRate, nextStart, nextDur); err != nil {
+		if _, _, err := s.ensureTranscodedCacheFile(nextSong, nextOutFormat, nextCodecArgs, nextCacheBR, nextStart, nextDur); err != nil {
 			slog.Warn("prefetch next CUE track failed", "next_song_id", nextSong.ID, "err", err)
 		}
 	})
