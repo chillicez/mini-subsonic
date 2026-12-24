@@ -1,5 +1,7 @@
 # mini-subsonic
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](https://github.com/the-shop/mitnc/blob/main/LICENSE)
+
 [中文](#中文说明) | [English](#english)
 
 ---
@@ -280,3 +282,11 @@ go build -o mini-subsonic ./cmd/mini-subsonic
 | | `getInternetRadioStations` | `v0.2` | 网络电台占位兼容 / Internet radio compatibility |
 | **媒体库扫描 / Scanning** | `startScan` | `v0.1` | 客户端触发后台增量/全量扫描 / Trigger background library scan |
 | | `getScanStatus` | `v0.1` | 查询扫描状态与曲目计数 / Query scan progress & count |
+
+---
+
+## 许可证 / License
+
+本项目采用 **MIT + NO CLAUDE License (MITNC-1.0)**（SPDX: `LicenseRef-MITNC-1.0`）发布，详见 [LICENSE](LICENSE)。该协议为源码可用（source-available）的 MIT 衍生协议，排除 Anthropic, PBC 及其关联方使用。
+
+This project is licensed under the **MIT + NO CLAUDE License (MITNC-1.0)** (`LicenseRef-MITNC-1.0`); see [LICENSE](LICENSE) for full terms. It is a source-available MIT-derived license that excludes Anthropic, PBC and its affiliates.
