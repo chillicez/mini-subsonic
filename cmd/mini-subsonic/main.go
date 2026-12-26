@@ -81,6 +81,7 @@ func runServe(args []string) {
 	embeddedCue := fs.String("embedded-cue-formats", "", "Comma-separated lossless formats to check for embedded CUE")
 	readExtCue := fs.Bool("read-external-cue", false, "Look up external .cue for untagged lossless files without embedded CUE")
 	lossyCueMin := fs.Int("lossy-cue-min-minutes", -1, "Split lossy mixes longer than X minutes using matching external .cue (0 disables)")
+	losslessCueMin := fs.Int("lossless-cue-min-minutes", -1, "Split tagged lossless images >= X minutes using matching external .cue when read_external_cue=true (0 disables)")
 	transcodeMode := fs.String("transcode-mode", "", "Override transcode mode (lossless|all|none)")
 	transcodeFormat := fs.String("transcode-format", "", "Override transcode format (opus|mp3)")
 	transcodeBitRate := fs.Int("transcode-bitrate", 0, "Override transcode bitrate in kbps (e.g. 128, 160)")
@@ -108,6 +109,7 @@ func runServe(args []string) {
 		}
 		if *dbPath != "" {
 			c.DBPath = *dbPath
+			c.UserDBPath = filepath.Join(filepath.Dir(*dbPath), "user.db")
 		}
 		if *logDir != "" {
 			c.LogDir = *logDir
@@ -123,6 +125,9 @@ func runServe(args []string) {
 		}
 		if *lossyCueMin >= 0 {
 			c.LossyCueMinMinutes = *lossyCueMin
+		}
+		if *losslessCueMin >= 0 {
+			c.LosslessCueMinMinutes = *losslessCueMin
 		}
 		if *transcodeMode != "" {
 			c.TranscodeMode = *transcodeMode
@@ -471,6 +476,7 @@ func runScan(args []string) {
 	embeddedCue := fs.String("embedded-cue-formats", "", "Comma-separated lossless formats to check for embedded CUE")
 	readExtCue := fs.Bool("read-external-cue", false, "Look up external .cue for untagged lossless files without embedded CUE")
 	lossyCueMin := fs.Int("lossy-cue-min-minutes", -1, "Split lossy mixes longer than X minutes using matching external .cue (0 disables)")
+	losslessCueMin := fs.Int("lossless-cue-min-minutes", -1, "Split tagged lossless images >= X minutes using matching external .cue when read_external_cue=true (0 disables)")
 	forceFull := fs.Bool("full", false, "Force a full re-probe of all audio files even when library.db is non-empty")
 	_ = fs.Parse(args)
 	readExtCueSet := false
@@ -498,6 +504,7 @@ func runScan(args []string) {
 	}
 	if *dbPath != "" {
 		cfg.DBPath = *dbPath
+		cfg.UserDBPath = filepath.Join(filepath.Dir(*dbPath), "user.db")
 	}
 	if *logDir != "" {
 		cfg.LogDir = *logDir
@@ -510,6 +517,9 @@ func runScan(args []string) {
 	}
 	if *lossyCueMin >= 0 {
 		cfg.LossyCueMinMinutes = *lossyCueMin
+	}
+	if *losslessCueMin >= 0 {
+		cfg.LosslessCueMinMinutes = *losslessCueMin
 	}
 
 	cleanupLog, logFile, err := logger.Init(cfg.LogDir, cfg.LogLevel)

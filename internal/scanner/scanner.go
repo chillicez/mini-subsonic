@@ -168,6 +168,22 @@ func scanFingerprint(opts ScanOptions) string {
 	return fp
 }
 
+// isCompatibleScanFingerprint avoids a redundant full re-probe when upgrading from 0.10.2
+// (which always stored "|losslesscue=N") to 0.10.3+ with read_external_cue=false.
+func isCompatibleScanFingerprint(stored, current string, opts ScanOptions) bool {
+	if stored == current {
+		return true
+	}
+	if !opts.ReadExternalCue {
+		if idx := strings.LastIndex(stored, "|losslesscue="); idx >= 0 {
+			if stored[:idx] == current {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // FullScan scans the media library into SQLite.
 //   - Empty library.db: full scan (every file is probed).
 //   - Non-empty library.db: incremental scan. A directory is re-probed as a whole when any
@@ -207,7 +223,7 @@ func FullScan(store *db.Store, mediaRoot string, opts ScanOptions) (*ScanSummary
 	reprobeAll := true
 	if len(existing) > 0 {
 		summary.Mode = "incremental"
-		reprobeAll = opts.ForceFull || storedFingerprint != fingerprint
+		reprobeAll = opts.ForceFull || !isCompatibleScanFingerprint(storedFingerprint, fingerprint, opts)
 		summary.ReprobeAll = reprobeAll
 	}
 
@@ -684,6 +700,9 @@ func cueSheetToPendingSongs(
 	out := make([]pendingSong, 0, len(sheet.Tracks))
 	for _, tr := range sheet.Tracks {
 		rec := base
+		// CUE tracks must not inherit the whole-disc container's track MBID;
+		// otherwise all split tracks would collide onto one user_tracks identity.
+		rec.MBID = ""
 		rec.CueIndex = tr.TrackNo
 		rec.TrackNo = tr.TrackNo
 		rec.DiscNo = discNo

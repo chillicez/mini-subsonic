@@ -316,7 +316,7 @@ func (s *Store) ListPlaylistCooccurringSongs(username string, seedSong *SongReco
 		return nil, err
 	}
 
-	_, uidToSong, err := s.resolveLibraryTracks()
+	uidToSong, err := s.resolveTrackUIDsToSongs(coUIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -340,7 +340,7 @@ type SongUserPrefs struct {
 }
 
 // LookupSongUserPrefsForSongs resolves starred/ratings/play_stats ONLY for the given candidate songs,
-// avoiding a full-table scan of library.db songs on large libraries.
+// reusing batched indexed lookups via GetSongPrefsForIDs.
 func (s *Store) LookupSongUserPrefsForSongs(username string, songs []SongRecord) (SongUserPrefs, error) {
 	prefs := SongUserPrefs{
 		Starred: make(map[int64]string),
@@ -350,59 +350,16 @@ func (s *Store) LookupSongUserPrefsForSongs(username string, songs []SongRecord)
 	if s.UserDB == nil || len(songs) == 0 {
 		return prefs, nil
 	}
-	idx, err := s.loadUserTrackIndex()
-	if err != nil || len(idx.rows) == 0 {
+	ids := make([]int64, len(songs))
+	for i := range songs {
+		ids[i] = songs[i].ID
+	}
+	starred, ratings, stats, err := s.GetSongPrefsForIDs(username, ids)
+	if err != nil {
 		return prefs, err
 	}
-
-	uidToSongIDs := make(map[string][]int64)
-	for _, sg := range songs {
-		rp := s.relPath(sg.SourcePath)
-		if r := idx.matchSong(rp, sg); r != nil {
-			uidToSongIDs[r.TrackUID] = append(uidToSongIDs[r.TrackUID], sg.ID)
-		}
-	}
-	if len(uidToSongIDs) == 0 {
-		return prefs, nil
-	}
-
-	if rows, err := s.UserDB.Query(`SELECT item_uid, starred_at FROM starred_v2 WHERE username = ? AND item_type = 'song'`, username); err == nil {
-		for rows.Next() {
-			var uid, ts string
-			if rows.Scan(&uid, &ts) == nil {
-				for _, sid := range uidToSongIDs[uid] {
-					prefs.Starred[sid] = ts
-				}
-			}
-		}
-		_ = rows.Close()
-	}
-
-	if rows, err := s.UserDB.Query(`SELECT item_uid, rating FROM ratings_v2 WHERE username = ? AND item_type = 'song'`, username); err == nil {
-		for rows.Next() {
-			var uid string
-			var rt int
-			if rows.Scan(&uid, &rt) == nil {
-				for _, sid := range uidToSongIDs[uid] {
-					prefs.Ratings[sid] = rt
-				}
-			}
-		}
-		_ = rows.Close()
-	}
-
-	if rows, err := s.UserDB.Query(`SELECT track_uid, play_count, first_played_at, last_played_at FROM play_stats_v2 WHERE username = ?`, username); err == nil {
-		for rows.Next() {
-			var uid string
-			var ps PlayStat
-			if rows.Scan(&uid, &ps.PlayCount, &ps.FirstPlayedAt, &ps.LastPlayedAt) == nil {
-				for _, sid := range uidToSongIDs[uid] {
-					prefs.Stats[sid] = ps
-				}
-			}
-		}
-		_ = rows.Close()
-	}
-
+	prefs.Starred = starred
+	prefs.Ratings = ratings
+	prefs.Stats = stats
 	return prefs, nil
 }

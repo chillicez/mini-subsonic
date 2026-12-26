@@ -113,8 +113,7 @@ func (s *Server) handleGetArtist(w http.ResponseWriter, r *http.Request) {
 		outAlbums = append(outAlbums, toAlbumID3(a))
 	}
 	s.enrichAlbumsID3(user, outAlbums)
-	artStarred, _ := s.store.GetStarredIDMap(user, "artist")
-	artRatings, _ := s.store.GetRatingsIDMap(user, "artist")
+	artStarred, artRatings, _ := s.store.GetArtistPrefsForIDs(user, []int64{artist.ID})
 	resp := okResponse()
 	resp.Artist = &ArtistWithAlbumsID3{
 		ID:         formatArtistID(artist.ID),
@@ -155,8 +154,7 @@ func (s *Server) handleGetAlbum(w http.ResponseWriter, r *http.Request) {
 		outSongs = append(outSongs, s.toChild(sg, coverID, whitelisted))
 	}
 	s.enrichSongChildren(user, outSongs)
-	albStarred, _ := s.store.GetStarredIDMap(user, "album")
-	albRatings, _ := s.store.GetRatingsIDMap(user, "album")
+	albStarred, albRatings, _ := s.store.GetAlbumPrefsForIDs(user, []int64{album.ID})
 	resp := okResponse()
 	resp.Album = &AlbumWithSongsID3{
 		ID:         formatAlbumID(album.ID),

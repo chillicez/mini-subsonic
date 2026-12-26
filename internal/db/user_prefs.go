@@ -366,7 +366,7 @@ func (s *Store) getPlayStatsUIDMap(username string) (map[string]PlayStat, error)
 }
 
 // GetSongPrefsForIDs fetches starred timestamps, ratings, and play stats only for the given song IDs,
-// avoiding full-library scans on request paths.
+// using batched indexed lookups and short-circuiting when the user has no song preferences.
 func (s *Store) GetSongPrefsForIDs(username string, songIDs []int64) (map[int64]string, map[int64]int, map[int64]PlayStat, error) {
 	starred := make(map[int64]string)
 	ratings := make(map[int64]int)
@@ -374,21 +374,28 @@ func (s *Store) GetSongPrefsForIDs(username string, songIDs []int64) (map[int64]
 	if len(songIDs) == 0 {
 		return starred, ratings, stats, nil
 	}
+	var hasAny int
+	if err := s.UserDB.QueryRow(`
+		SELECT EXISTS(SELECT 1 FROM starred_v2 WHERE username = ? AND item_type = 'song')
+		    OR EXISTS(SELECT 1 FROM ratings_v2 WHERE username = ? AND item_type = 'song')
+		    OR EXISTS(SELECT 1 FROM play_stats_v2 WHERE username = ?)
+	`, username, username, username).Scan(&hasAny); err != nil {
+		return starred, ratings, stats, err
+	}
+	if hasAny == 0 {
+		return starred, ratings, stats, nil
+	}
 	songs, err := s.GetSongsByIDs(songIDs)
 	if err != nil || len(songs) == 0 {
 		return starred, ratings, stats, err
 	}
-	uidToSongIDs := make(map[string][]int64, len(songs))
-	uids := make([]string, 0, len(songs))
-	for id, sg := range songs {
-		rp := s.relPath(sg.SourcePath)
-		r, err := s.lookupUserTrackRow(rp, sg)
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		if r == nil {
-			continue
-		}
+	matchedRows, err := s.batchLookupUserTracks(songs)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	uidToSongIDs := make(map[string][]int64, len(matchedRows))
+	uids := make([]string, 0, len(matchedRows))
+	for id, r := range matchedRows {
 		if _, exists := uidToSongIDs[r.TrackUID]; !exists {
 			uids = append(uids, r.TrackUID)
 		}
@@ -490,28 +497,35 @@ func (s *Store) GetSongPrefsForIDs(username string, songIDs []int64) (map[int64]
 	return starred, ratings, stats, nil
 }
 
-// GetAlbumPrefsForIDs fetches starred timestamps and ratings only for the given album IDs.
+// GetAlbumPrefsForIDs fetches starred timestamps and ratings only for the given album IDs,
+// using batched indexed lookups and short-circuiting when the user has no album preferences.
 func (s *Store) GetAlbumPrefsForIDs(username string, albumIDs []int64) (map[int64]string, map[int64]int, error) {
 	starred := make(map[int64]string)
 	ratings := make(map[int64]int)
 	if len(albumIDs) == 0 {
 		return starred, ratings, nil
 	}
+	var hasAny int
+	if err := s.UserDB.QueryRow(`
+		SELECT EXISTS(SELECT 1 FROM starred_v2 WHERE username = ? AND item_type = 'album')
+		    OR EXISTS(SELECT 1 FROM ratings_v2 WHERE username = ? AND item_type = 'album')
+	`, username, username).Scan(&hasAny); err != nil {
+		return starred, ratings, err
+	}
+	if hasAny == 0 {
+		return starred, ratings, nil
+	}
 	albums, err := s.GetAlbumsByIDs(albumIDs)
 	if err != nil || len(albums) == 0 {
 		return starred, ratings, err
 	}
-	uidToAlbumIDs := make(map[string][]int64, len(albums))
-	uids := make([]string, 0, len(albums))
-	for id, al := range albums {
-		rd := s.relPath(al.DirPath)
-		r, err := s.lookupUserAlbumRow(rd, al)
-		if err != nil {
-			return nil, nil, err
-		}
-		if r == nil {
-			continue
-		}
+	matchedRows, err := s.batchLookupUserAlbums(albums)
+	if err != nil {
+		return nil, nil, err
+	}
+	uidToAlbumIDs := make(map[string][]int64, len(matchedRows))
+	uids := make([]string, 0, len(matchedRows))
+	for id, r := range matchedRows {
 		if _, exists := uidToAlbumIDs[r.AlbumUID]; !exists {
 			uids = append(uids, r.AlbumUID)
 		}
@@ -760,7 +774,11 @@ func (s *Store) ListStarredArtists(username string) ([]ArtistRecord, error) {
 	if err != nil || len(uidMap) == 0 {
 		return nil, err
 	}
-	_, uidToArtist, err := s.resolveLibraryArtists()
+	uids := make([]string, 0, len(uidMap))
+	for uid := range uidMap {
+		uids = append(uids, uid)
+	}
+	uidToArtist, err := s.resolveArtistUIDsToArtists(uids)
 	if err != nil {
 		return nil, err
 	}

@@ -153,40 +153,27 @@ func (s *Store) loadUserTrackIndex() (*trackIndex, error) {
 func (idx *trackIndex) add(r *userTrackRow) {
 	idx.rows = append(idx.rows, r)
 	idx.byUID[r.TrackUID] = r
-	if r.MBID != "" {
-		idx.byMBID[r.MBID] = r
+	if r.CueIndex == 0 && r.MBID != "" {
+		if _, exists := idx.byMBID[r.MBID]; !exists {
+			idx.byMBID[r.MBID] = r
+		}
 	}
 	if r.ContentFP != "" {
-		idx.byFP[r.ContentFP] = r
+		if _, exists := idx.byFP[r.ContentFP]; !exists {
+			idx.byFP[r.ContentFP] = r
+		}
 	}
 	if r.RelPath != "" {
-		idx.byPathCue[pathCueKey(r.RelPath, r.CueIndex)] = r
+		pk := pathCueKey(r.RelPath, r.CueIndex)
+		if _, exists := idx.byPathCue[pk]; !exists {
+			idx.byPathCue[pk] = r
+		}
 	}
 	mk := normTrackMetaKey(r.NormTitle, r.NormAlbum, r.NormArtist)
 	idx.byNormMeta[mk] = append(idx.byNormMeta[mk], r)
 }
 
-// matchSong runs the 4-level cascade: MBID -> ContentFP -> (rel_path, cue_index) -> unique NFKC metadata + duration (±2s).
-func (idx *trackIndex) matchSong(relPath string, sg SongRecord) *userTrackRow {
-	if sg.MBID != "" {
-		if r, ok := idx.byMBID[sg.MBID]; ok {
-			return r
-		}
-	}
-	if sg.ContentFP != "" {
-		if r, ok := idx.byFP[sg.ContentFP]; ok {
-			return r
-		}
-	}
-	if relPath != "" {
-		if r, ok := idx.byPathCue[pathCueKey(relPath, sg.CueIndex)]; ok {
-			return r
-		}
-	}
-	nt := NormalizeMeta(sg.Title)
-	na := NormalizeMeta(sg.Album)
-	nar := NormalizeMeta(sg.Artist)
-	cands := idx.byNormMeta[normTrackMetaKey(nt, na, nar)]
+func matchTrackByNormCandidates(sg SongRecord, cands []*userTrackRow) *userTrackRow {
 	if len(cands) == 0 {
 		return nil
 	}
@@ -216,6 +203,61 @@ func (idx *trackIndex) matchSong(relPath string, sg SongRecord) *userTrackRow {
 		}
 	}
 	return nil
+}
+
+func matchSongByNormCandidates(r *userTrackRow, cands []SongRecord) (SongRecord, bool) {
+	if len(cands) == 0 {
+		return SongRecord{}, false
+	}
+	var matched []SongRecord
+	for _, sg := range cands {
+		if sg.DurationSec > 0 && r.DurationSec > 0 {
+			if math.Abs(sg.DurationSec-r.DurationSec) > 2.0 {
+				continue
+			}
+		}
+		matched = append(matched, sg)
+	}
+	if len(matched) == 1 {
+		return matched[0], true
+	}
+	if len(matched) > 1 {
+		var exact []SongRecord
+		for _, sg := range matched {
+			if sg.DiscNo == r.DiscNo && sg.TrackNo == r.TrackNo && (sg.Year == r.Year || sg.Year == 0 || r.Year == 0) {
+				exact = append(exact, sg)
+			}
+		}
+		if len(exact) == 1 {
+			return exact[0], true
+		}
+	}
+	return SongRecord{}, false
+}
+
+// matchSong runs the 4-level cascade: MBID (non-CUE) -> ContentFP -> (rel_path, cue_index) -> unique NFKC metadata + duration (±2s).
+func (idx *trackIndex) matchSong(relPath string, sg SongRecord) *userTrackRow {
+	if !sg.IsCueTrack && sg.MBID != "" {
+		if r, ok := idx.byMBID[sg.MBID]; ok {
+			return r
+		}
+	}
+	if sg.ContentFP != "" {
+		if r, ok := idx.byFP[sg.ContentFP]; ok {
+			return r
+		}
+	}
+	if relPath != "" {
+		if r, ok := idx.byPathCue[pathCueKey(relPath, sg.CueIndex)]; ok {
+			if sg.IsCueTrack || sg.MBID == "" || r.MBID == "" || sg.MBID == r.MBID {
+				return r
+			}
+		}
+	}
+	nt := NormalizeMeta(sg.Title)
+	na := NormalizeMeta(sg.Album)
+	nar := NormalizeMeta(sg.Artist)
+	return matchTrackByNormCandidates(sg, idx.byNormMeta[normTrackMetaKey(nt, na, nar)])
 }
 
 func (s *Store) healUserTrackIfNeeded(r *userTrackRow, relPath string, sg SongRecord) {
@@ -336,9 +378,9 @@ func scanUserTrackRow(scanner interface{ Scan(...any) error }) (*userTrackRow, e
 // (idx_user_tracks_mbid -> idx_user_tracks_fp -> idx_user_tracks_path -> idx_user_tracks_norm)
 // without loading the entire user_tracks table.
 func (s *Store) lookupUserTrackRow(rp string, sg SongRecord) (*userTrackRow, error) {
-	if sg.MBID != "" {
+	if !sg.IsCueTrack && sg.MBID != "" {
 		r, err := scanUserTrackRow(s.UserDB.QueryRow(
-			`SELECT `+userTrackSelectCols+` FROM user_tracks WHERE mbid = ? LIMIT 1`, sg.MBID,
+			`SELECT `+userTrackSelectCols+` FROM user_tracks WHERE mbid = ? AND cue_index = 0 LIMIT 1`, sg.MBID,
 		))
 		if err == nil {
 			return r, nil
@@ -363,9 +405,10 @@ func (s *Store) lookupUserTrackRow(rp string, sg SongRecord) (*userTrackRow, err
 			`SELECT `+userTrackSelectCols+` FROM user_tracks WHERE rel_path = ? AND cue_index = ? LIMIT 1`, rp, sg.CueIndex,
 		))
 		if err == nil {
-			return r, nil
-		}
-		if err != sql.ErrNoRows {
+			if sg.IsCueTrack || sg.MBID == "" || r.MBID == "" || sg.MBID == r.MBID {
+				return r, nil
+			}
+		} else if err != sql.ErrNoRows {
 			return nil, err
 		}
 	}
@@ -391,28 +434,266 @@ func (s *Store) lookupUserTrackRow(rp string, sg SongRecord) (*userTrackRow, err
 	if err := rows.Err(); err != nil || len(cands) == 0 {
 		return nil, err
 	}
-	var matched []*userTrackRow
-	for _, c := range cands {
-		if sg.DurationSec > 0 && c.DurationSec > 0 && math.Abs(sg.DurationSec-c.DurationSec) > 2.0 {
-			continue
-		}
-		matched = append(matched, c)
+	return matchTrackByNormCandidates(sg, cands), nil
+}
+
+// batchLookupUserTracks resolves a batch of SongRecords against user_tracks using 4 chunked IN
+// rounds following the exact same cascade order as matchSong (MBID -> ContentFP -> rel_path -> norm).
+func (s *Store) batchLookupUserTracks(songs map[int64]SongRecord) (map[int64]*userTrackRow, error) {
+	out := make(map[int64]*userTrackRow, len(songs))
+	if len(songs) == 0 {
+		return out, nil
 	}
-	if len(matched) == 1 {
-		return matched[0], nil
+	remaining := make([]int64, 0, len(songs))
+	for id := range songs {
+		remaining = append(remaining, id)
 	}
-	if len(matched) > 1 {
-		var exact []*userTrackRow
-		for _, c := range matched {
-			if c.DiscNo == sg.DiscNo && c.TrackNo == sg.TrackNo && (c.Year == sg.Year || c.Year == 0 || sg.Year == 0) {
-				exact = append(exact, c)
+
+	// 1. MBID (non-CUE only)
+	mbidSeen := make(map[string]struct{})
+	var mbids []string
+	for _, id := range remaining {
+		sg := songs[id]
+		if !sg.IsCueTrack && sg.MBID != "" {
+			if _, ok := mbidSeen[sg.MBID]; !ok {
+				mbidSeen[sg.MBID] = struct{}{}
+				mbids = append(mbids, sg.MBID)
 			}
 		}
-		if len(exact) == 1 {
-			return exact[0], nil
+	}
+	if len(mbids) > 0 {
+		byMBID := make(map[string]*userTrackRow, len(mbids))
+		for start := 0; start < len(mbids); start += sqlInChunkSize {
+			end := min(start+sqlInChunkSize, len(mbids))
+			chunk := mbids[start:end]
+			args := make([]any, len(chunk))
+			for i, v := range chunk {
+				args[i] = v
+			}
+			rows, err := s.UserDB.Query(
+				`SELECT `+userTrackSelectCols+` FROM user_tracks WHERE mbid IN (`+makePlaceholders(len(chunk))+`) AND cue_index = 0`,
+				args...,
+			)
+			if err != nil {
+				return nil, err
+			}
+			for rows.Next() {
+				r, err := scanUserTrackRow(rows)
+				if err != nil {
+					rows.Close()
+					return nil, err
+				}
+				if r.MBID != "" {
+					if _, exists := byMBID[r.MBID]; !exists {
+						byMBID[r.MBID] = r
+					}
+				}
+			}
+			err = rows.Err()
+			rows.Close()
+			if err != nil {
+				return nil, err
+			}
+		}
+		next := remaining[:0]
+		for _, id := range remaining {
+			sg := songs[id]
+			if !sg.IsCueTrack && sg.MBID != "" {
+				if r, ok := byMBID[sg.MBID]; ok {
+					out[id] = r
+					continue
+				}
+			}
+			next = append(next, id)
+		}
+		remaining = next
+	}
+	if len(remaining) == 0 {
+		return out, nil
+	}
+
+	// 2. ContentFP
+	fpSeen := make(map[string]struct{})
+	var fps []string
+	for _, id := range remaining {
+		sg := songs[id]
+		if sg.ContentFP != "" {
+			if _, ok := fpSeen[sg.ContentFP]; !ok {
+				fpSeen[sg.ContentFP] = struct{}{}
+				fps = append(fps, sg.ContentFP)
+			}
 		}
 	}
-	return nil, nil
+	if len(fps) > 0 {
+		byFP := make(map[string]*userTrackRow, len(fps))
+		for start := 0; start < len(fps); start += sqlInChunkSize {
+			end := min(start+sqlInChunkSize, len(fps))
+			chunk := fps[start:end]
+			args := make([]any, len(chunk))
+			for i, v := range chunk {
+				args[i] = v
+			}
+			rows, err := s.UserDB.Query(
+				`SELECT `+userTrackSelectCols+` FROM user_tracks WHERE content_fp IN (`+makePlaceholders(len(chunk))+`)`,
+				args...,
+			)
+			if err != nil {
+				return nil, err
+			}
+			for rows.Next() {
+				r, err := scanUserTrackRow(rows)
+				if err != nil {
+					rows.Close()
+					return nil, err
+				}
+				if r.ContentFP != "" {
+					if _, exists := byFP[r.ContentFP]; !exists {
+						byFP[r.ContentFP] = r
+					}
+				}
+			}
+			err = rows.Err()
+			rows.Close()
+			if err != nil {
+				return nil, err
+			}
+		}
+		next := remaining[:0]
+		for _, id := range remaining {
+			sg := songs[id]
+			if sg.ContentFP != "" {
+				if r, ok := byFP[sg.ContentFP]; ok {
+					out[id] = r
+					continue
+				}
+			}
+			next = append(next, id)
+		}
+		remaining = next
+	}
+	if len(remaining) == 0 {
+		return out, nil
+	}
+
+	// 3. (rel_path, cue_index)
+	rpMap := make(map[int64]string, len(remaining))
+	rpSeen := make(map[string]struct{})
+	var rps []string
+	for _, id := range remaining {
+		rp := s.relPath(songs[id].SourcePath)
+		rpMap[id] = rp
+		if rp != "" {
+			if _, ok := rpSeen[rp]; !ok {
+				rpSeen[rp] = struct{}{}
+				rps = append(rps, rp)
+			}
+		}
+	}
+	if len(rps) > 0 {
+		byPathCue := make(map[string]*userTrackRow, len(rps))
+		for start := 0; start < len(rps); start += sqlInChunkSize {
+			end := min(start+sqlInChunkSize, len(rps))
+			chunk := rps[start:end]
+			args := make([]any, len(chunk))
+			for i, v := range chunk {
+				args[i] = v
+			}
+			rows, err := s.UserDB.Query(
+				`SELECT `+userTrackSelectCols+` FROM user_tracks WHERE rel_path IN (`+makePlaceholders(len(chunk))+`)`,
+				args...,
+			)
+			if err != nil {
+				return nil, err
+			}
+			for rows.Next() {
+				r, err := scanUserTrackRow(rows)
+				if err != nil {
+					rows.Close()
+					return nil, err
+				}
+				if r.RelPath != "" {
+					pk := pathCueKey(r.RelPath, r.CueIndex)
+					if _, exists := byPathCue[pk]; !exists {
+						byPathCue[pk] = r
+					}
+				}
+			}
+			err = rows.Err()
+			rows.Close()
+			if err != nil {
+				return nil, err
+			}
+		}
+		next := remaining[:0]
+		for _, id := range remaining {
+			sg := songs[id]
+			rp := rpMap[id]
+			if rp != "" {
+				if r, ok := byPathCue[pathCueKey(rp, sg.CueIndex)]; ok {
+					if sg.IsCueTrack || sg.MBID == "" || r.MBID == "" || sg.MBID == r.MBID {
+						out[id] = r
+						continue
+					}
+				}
+			}
+			next = append(next, id)
+		}
+		remaining = next
+	}
+	if len(remaining) == 0 {
+		return out, nil
+	}
+
+	// 4. Normalized metadata fallback (hits idx_user_tracks_norm leading column norm_title).
+	ntSeen := make(map[string]struct{})
+	var normTitles []string
+	for _, id := range remaining {
+		nt := NormalizeMeta(songs[id].Title)
+		if _, ok := ntSeen[nt]; !ok {
+			ntSeen[nt] = struct{}{}
+			normTitles = append(normTitles, nt)
+		}
+	}
+	if len(normTitles) > 0 {
+		byNorm := make(map[string][]*userTrackRow)
+		for start := 0; start < len(normTitles); start += sqlInChunkSize {
+			end := min(start+sqlInChunkSize, len(normTitles))
+			chunk := normTitles[start:end]
+			args := make([]any, len(chunk))
+			for i, v := range chunk {
+				args[i] = v
+			}
+			rows, err := s.UserDB.Query(
+				`SELECT `+userTrackSelectCols+` FROM user_tracks WHERE norm_title IN (`+makePlaceholders(len(chunk))+`)`,
+				args...,
+			)
+			if err != nil {
+				return nil, err
+			}
+			for rows.Next() {
+				r, err := scanUserTrackRow(rows)
+				if err != nil {
+					rows.Close()
+					return nil, err
+				}
+				mk := normTrackMetaKey(r.NormTitle, r.NormAlbum, r.NormArtist)
+				byNorm[mk] = append(byNorm[mk], r)
+			}
+			err = rows.Err()
+			rows.Close()
+			if err != nil {
+				return nil, err
+			}
+		}
+		for _, id := range remaining {
+			sg := songs[id]
+			mk := normTrackMetaKey(NormalizeMeta(sg.Title), NormalizeMeta(sg.Album), NormalizeMeta(sg.Artist))
+			if r := matchTrackByNormCandidates(sg, byNorm[mk]); r != nil {
+				out[id] = r
+			}
+		}
+	}
+	return out, nil
 }
 
 // ResolveOrCreateTrackUID returns the stable track_uid for a song in library.db,
@@ -471,51 +752,6 @@ func (s *Store) insertUserTrackRow(rp string, sg SongRecord) (string, error) {
 	return uid, nil
 }
 
-func (s *Store) resolveTrackUIDWithIndex(idx *trackIndex, sg SongRecord, create bool) (string, error) {
-	rp := s.relPath(sg.SourcePath)
-	if r := idx.matchSong(rp, sg); r != nil {
-		s.healUserTrackIfNeeded(r, rp, sg)
-		return r.TrackUID, nil
-	}
-	if !create {
-		return "", nil
-	}
-	uid := newUID("t")
-	now := time.Now().UTC().Format(time.RFC3339)
-	r := &userTrackRow{
-		TrackUID:    uid,
-		MBID:        sg.MBID,
-		ContentFP:   sg.ContentFP,
-		RelPath:     rp,
-		CueIndex:    sg.CueIndex,
-		NormTitle:   NormalizeMeta(sg.Title),
-		NormAlbum:   NormalizeMeta(sg.Album),
-		NormArtist:  NormalizeMeta(sg.Artist),
-		Title:       sg.Title,
-		Album:       sg.Album,
-		Artist:      sg.Artist,
-		Year:        sg.Year,
-		DurationSec: sg.DurationSec,
-		DiscNo:      sg.DiscNo,
-		TrackNo:     sg.TrackNo,
-	}
-	if _, err := s.UserDB.Exec(`
-		INSERT INTO user_tracks (
-			track_uid, mbid, content_fp, rel_path, cue_index,
-			norm_title, norm_album, norm_artist,
-			title, album, artist, year, duration_sec, disc_no, track_no,
-			created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, r.TrackUID, r.MBID, r.ContentFP, r.RelPath, r.CueIndex,
-		r.NormTitle, r.NormAlbum, r.NormArtist,
-		r.Title, r.Album, r.Artist, r.Year, r.DurationSec, r.DiscNo, r.TrackNo,
-		now, now); err != nil {
-		return "", err
-	}
-	idx.add(r)
-	return uid, nil
-}
-
 // resolveLibraryTracks builds both song_id -> track_uid and track_uid -> SongRecord maps for all current library songs.
 // Read-only: does not write self-heal updates to user.db (use HealUserIdentities after scans).
 func (s *Store) resolveLibraryTracks() (songIDToUID map[int64]string, uidToSong map[string]SongRecord, err error) {
@@ -545,7 +781,9 @@ func (s *Store) resolveLibraryTracks() (songIDToUID map[int64]string, uidToSong 
 }
 
 // resolveTrackUIDsToSongs resolves a specific set of track_uids into current library.db SongRecords
-// using indexed lookups (source_path -> mbid -> content_fp) and only falling back to full scan for drifted rows.
+// using indexed lookups in the exact same 4-level cascade as matchSong:
+// MBID (non-CUE) -> ContentFP -> (source_path, cue_index) -> indexed title metadata.
+// Never falls back to a full-library table scan when stale/deleted UIDs are present.
 func (s *Store) resolveTrackUIDsToSongs(uids []string) (map[string]SongRecord, error) {
 	out := make(map[string]SongRecord, len(uids))
 	if len(uids) == 0 {
@@ -568,12 +806,9 @@ func (s *Store) resolveTrackUIDsToSongs(uids []string) (map[string]SongRecord, e
 	}
 
 	// 1. Load only the requested user_tracks rows.
-	utRows := make(map[string]*userTrackRow, len(unique))
+	utRows := make([]*userTrackRow, 0, len(unique))
 	for start := 0; start < len(unique); start += sqlInChunkSize {
-		end := start + sqlInChunkSize
-		if end > len(unique) {
-			end = len(unique)
-		}
+		end := min(start+sqlInChunkSize, len(unique))
 		chunk := unique[start:end]
 		args := make([]any, len(chunk))
 		for i, u := range chunk {
@@ -592,7 +827,7 @@ func (s *Store) resolveTrackUIDsToSongs(uids []string) (map[string]SongRecord, e
 				rows.Close()
 				return nil, err
 			}
-			utRows[r.TrackUID] = r
+			utRows = append(utRows, r)
 		}
 		err = rows.Err()
 		rows.Close()
@@ -604,10 +839,136 @@ func (s *Store) resolveTrackUIDsToSongs(uids []string) (map[string]SongRecord, e
 		return out, nil
 	}
 
-	// 2. Fast path: query library.db songs by candidate source_path (hits idx_songs_source_path).
-	pathSet := make(map[string]struct{}, len(utRows))
+	unresolved := utRows
+
+	// 2. Cascade level 1: MBID (non-CUE only, hits idx_songs_mbid).
+	mbidSeen := make(map[string]struct{})
+	var mbids []string
+	for _, r := range unresolved {
+		if r.CueIndex == 0 && r.MBID != "" {
+			if _, ok := mbidSeen[r.MBID]; !ok {
+				mbidSeen[r.MBID] = struct{}{}
+				mbids = append(mbids, r.MBID)
+			}
+		}
+	}
+	if len(mbids) > 0 {
+		songsByMBID := make(map[string]SongRecord, len(mbids))
+		for start := 0; start < len(mbids); start += sqlInChunkSize {
+			end := min(start+sqlInChunkSize, len(mbids))
+			chunk := mbids[start:end]
+			args := make([]any, len(chunk))
+			for i, v := range chunk {
+				args[i] = v
+			}
+			rows, err := s.DB.Query(`
+				SELECT id, album_id, artist_id, source_path, cue_index,
+				       track_no, disc_no, title, artist, album, album_artist,
+				       year, genre, duration_sec, start_sec, end_sec,
+				       is_cue_track, suffix, bit_rate, sample_rate, channels,
+				       size_bytes, content_type, file_mtime, created_at, content_fp, mbid
+				FROM songs
+				WHERE mbid IN (`+makePlaceholders(len(chunk))+`) AND is_cue_track = 0
+				ORDER BY id ASC
+			`, args...)
+			if err != nil {
+				return nil, err
+			}
+			batch, err := scanSongs(rows)
+			rows.Close()
+			if err != nil {
+				return nil, err
+			}
+			for _, sg := range batch {
+				if sg.MBID != "" {
+					if _, exists := songsByMBID[sg.MBID]; !exists {
+						songsByMBID[sg.MBID] = sg
+					}
+				}
+			}
+		}
+		next := unresolved[:0]
+		for _, r := range unresolved {
+			if r.CueIndex == 0 && r.MBID != "" {
+				if sg, ok := songsByMBID[r.MBID]; ok {
+					out[r.TrackUID] = sg
+					continue
+				}
+			}
+			next = append(next, r)
+		}
+		unresolved = next
+	}
+	if len(unresolved) == 0 {
+		return out, nil
+	}
+
+	// 3. Cascade level 2: ContentFP (hits idx_songs_content_fp).
+	fpSeen := make(map[string]struct{})
+	var fps []string
+	for _, r := range unresolved {
+		if r.ContentFP != "" {
+			if _, ok := fpSeen[r.ContentFP]; !ok {
+				fpSeen[r.ContentFP] = struct{}{}
+				fps = append(fps, r.ContentFP)
+			}
+		}
+	}
+	if len(fps) > 0 {
+		songsByFP := make(map[string]SongRecord, len(fps))
+		for start := 0; start < len(fps); start += sqlInChunkSize {
+			end := min(start+sqlInChunkSize, len(fps))
+			chunk := fps[start:end]
+			args := make([]any, len(chunk))
+			for i, v := range chunk {
+				args[i] = v
+			}
+			rows, err := s.DB.Query(`
+				SELECT id, album_id, artist_id, source_path, cue_index,
+				       track_no, disc_no, title, artist, album, album_artist,
+				       year, genre, duration_sec, start_sec, end_sec,
+				       is_cue_track, suffix, bit_rate, sample_rate, channels,
+				       size_bytes, content_type, file_mtime, created_at, content_fp, mbid
+				FROM songs
+				WHERE content_fp IN (`+makePlaceholders(len(chunk))+`)
+				ORDER BY id ASC
+			`, args...)
+			if err != nil {
+				return nil, err
+			}
+			batch, err := scanSongs(rows)
+			rows.Close()
+			if err != nil {
+				return nil, err
+			}
+			for _, sg := range batch {
+				if sg.ContentFP != "" {
+					if _, exists := songsByFP[sg.ContentFP]; !exists {
+						songsByFP[sg.ContentFP] = sg
+					}
+				}
+			}
+		}
+		next := unresolved[:0]
+		for _, r := range unresolved {
+			if r.ContentFP != "" {
+				if sg, ok := songsByFP[r.ContentFP]; ok {
+					out[r.TrackUID] = sg
+					continue
+				}
+			}
+			next = append(next, r)
+		}
+		unresolved = next
+	}
+	if len(unresolved) == 0 {
+		return out, nil
+	}
+
+	// 4. Cascade level 3: (source_path, cue_index) (hits idx_songs_source_path).
+	pathSet := make(map[string]struct{}, len(unresolved))
 	var paths []string
-	for _, r := range utRows {
+	for _, r := range unresolved {
 		if r.RelPath == "" {
 			continue
 		}
@@ -621,169 +982,108 @@ func (s *Store) resolveTrackUIDsToSongs(uids []string) (map[string]SongRecord, e
 			}
 		}
 	}
-	songsByPathCue := make(map[string]SongRecord, len(utRows))
-	for start := 0; start < len(paths); start += sqlInChunkSize {
-		end := start + sqlInChunkSize
-		if end > len(paths) {
-			end = len(paths)
-		}
-		chunk := paths[start:end]
-		args := make([]any, len(chunk))
-		for i, p := range chunk {
-			args[i] = p
-		}
-		rows, err := s.DB.Query(`
-			SELECT id, album_id, artist_id, source_path, cue_index,
-			       track_no, disc_no, title, artist, album, album_artist,
-			       year, genre, duration_sec, start_sec, end_sec,
-			       is_cue_track, suffix, bit_rate, sample_rate, channels,
-			       size_bytes, content_type, file_mtime, created_at, content_fp, mbid
-			FROM songs
-			WHERE source_path IN (`+makePlaceholders(len(chunk))+`)
-		`, args...)
-		if err != nil {
-			return nil, err
-		}
-		batch, err := scanSongs(rows)
-		rows.Close()
-		if err != nil {
-			return nil, err
-		}
-		for _, sg := range batch {
-			songsByPathCue[pathCueKey(s.relPath(sg.SourcePath), sg.CueIndex)] = sg
-		}
-	}
-
-	var unresolved []*userTrackRow
-	for _, r := range utRows {
-		if r.RelPath != "" {
-			if sg, ok := songsByPathCue[pathCueKey(r.RelPath, r.CueIndex)]; ok {
-				out[r.TrackUID] = sg
-				continue
+	if len(paths) > 0 {
+		songsByPathCue := make(map[string]SongRecord, len(unresolved))
+		for start := 0; start < len(paths); start += sqlInChunkSize {
+			end := min(start+sqlInChunkSize, len(paths))
+			chunk := paths[start:end]
+			args := make([]any, len(chunk))
+			for i, p := range chunk {
+				args[i] = p
+			}
+			rows, err := s.DB.Query(`
+				SELECT id, album_id, artist_id, source_path, cue_index,
+				       track_no, disc_no, title, artist, album, album_artist,
+				       year, genre, duration_sec, start_sec, end_sec,
+				       is_cue_track, suffix, bit_rate, sample_rate, channels,
+				       size_bytes, content_type, file_mtime, created_at, content_fp, mbid
+				FROM songs
+				WHERE source_path IN (`+makePlaceholders(len(chunk))+`)
+				ORDER BY id ASC
+			`, args...)
+			if err != nil {
+				return nil, err
+			}
+			batch, err := scanSongs(rows)
+			rows.Close()
+			if err != nil {
+				return nil, err
+			}
+			for _, sg := range batch {
+				pk := pathCueKey(s.relPath(sg.SourcePath), sg.CueIndex)
+				if _, exists := songsByPathCue[pk]; !exists {
+					songsByPathCue[pk] = sg
+				}
 			}
 		}
-		unresolved = append(unresolved, r)
+		next := unresolved[:0]
+		for _, r := range unresolved {
+			if r.RelPath != "" {
+				if sg, ok := songsByPathCue[pathCueKey(r.RelPath, r.CueIndex)]; ok {
+					if sg.IsCueTrack || r.CueIndex > 0 || sg.MBID == "" || r.MBID == "" || sg.MBID == r.MBID {
+						out[r.TrackUID] = sg
+						continue
+					}
+				}
+			}
+			next = append(next, r)
+		}
+		unresolved = next
 	}
 	if len(unresolved) == 0 {
 		return out, nil
 	}
 
-	// 3. Secondary indexed fallback: mbid / content_fp for moved/renamed files.
-	var mbids, fps []string
-	mbidSeen := make(map[string]struct{})
-	fpSeen := make(map[string]struct{})
+	// 5. Cascade level 4: indexed metadata fallback (hits idx_songs_title_nocase; no full-library scan).
+	titleSeen := make(map[string]struct{})
+	var titles []string
 	for _, r := range unresolved {
-		if r.MBID != "" {
-			if _, ok := mbidSeen[r.MBID]; !ok {
-				mbidSeen[r.MBID] = struct{}{}
-				mbids = append(mbids, r.MBID)
-			}
-		}
-		if r.ContentFP != "" {
-			if _, ok := fpSeen[r.ContentFP]; !ok {
-				fpSeen[r.ContentFP] = struct{}{}
-				fps = append(fps, r.ContentFP)
-			}
-		}
-	}
-	songsByMBID := make(map[string]SongRecord)
-	for start := 0; start < len(mbids); start += sqlInChunkSize {
-		end := start + sqlInChunkSize
-		if end > len(mbids) {
-			end = len(mbids)
-		}
-		chunk := mbids[start:end]
-		args := make([]any, len(chunk))
-		for i, v := range chunk {
-			args[i] = v
-		}
-		rows, err := s.DB.Query(`
-			SELECT id, album_id, artist_id, source_path, cue_index,
-			       track_no, disc_no, title, artist, album, album_artist,
-			       year, genre, duration_sec, start_sec, end_sec,
-			       is_cue_track, suffix, bit_rate, sample_rate, channels,
-			       size_bytes, content_type, file_mtime, created_at, content_fp, mbid
-			FROM songs WHERE mbid IN (`+makePlaceholders(len(chunk))+`)
-		`, args...)
-		if err != nil {
-			return nil, err
-		}
-		batch, err := scanSongs(rows)
-		rows.Close()
-		if err != nil {
-			return nil, err
-		}
-		for _, sg := range batch {
-			if sg.MBID != "" {
-				songsByMBID[sg.MBID] = sg
-			}
-		}
-	}
-	songsByFP := make(map[string]SongRecord)
-	for start := 0; start < len(fps); start += sqlInChunkSize {
-		end := start + sqlInChunkSize
-		if end > len(fps) {
-			end = len(fps)
-		}
-		chunk := fps[start:end]
-		args := make([]any, len(chunk))
-		for i, v := range chunk {
-			args[i] = v
-		}
-		rows, err := s.DB.Query(`
-			SELECT id, album_id, artist_id, source_path, cue_index,
-			       track_no, disc_no, title, artist, album, album_artist,
-			       year, genre, duration_sec, start_sec, end_sec,
-			       is_cue_track, suffix, bit_rate, sample_rate, channels,
-			       size_bytes, content_type, file_mtime, created_at, content_fp, mbid
-			FROM songs WHERE content_fp IN (`+makePlaceholders(len(chunk))+`)
-		`, args...)
-		if err != nil {
-			return nil, err
-		}
-		batch, err := scanSongs(rows)
-		rows.Close()
-		if err != nil {
-			return nil, err
-		}
-		for _, sg := range batch {
-			if sg.ContentFP != "" {
-				songsByFP[sg.ContentFP] = sg
-			}
-		}
-	}
-
-	stillUnresolved := false
-	for _, r := range unresolved {
-		if r.MBID != "" {
-			if sg, ok := songsByMBID[r.MBID]; ok {
-				out[r.TrackUID] = sg
-				continue
-			}
-		}
-		if r.ContentFP != "" {
-			if sg, ok := songsByFP[r.ContentFP]; ok {
-				out[r.TrackUID] = sg
-				continue
-			}
-		}
-		stillUnresolved = true
-	}
-	if !stillUnresolved {
-		return out, nil
-	}
-
-	// 4. Final fallback for metadata-only matches (e.g. legacy migrated rows without path/fp/mbid).
-	_, fullMap, err := s.resolveLibraryTracks()
-	if err != nil {
-		return nil, err
-	}
-	for _, r := range unresolved {
-		if _, ok := out[r.TrackUID]; ok {
+		if r.Title == "" {
 			continue
 		}
-		if sg, ok := fullMap[r.TrackUID]; ok {
-			out[r.TrackUID] = sg
+		key := strings.ToLower(r.Title)
+		if _, ok := titleSeen[key]; !ok {
+			titleSeen[key] = struct{}{}
+			titles = append(titles, r.Title)
+		}
+	}
+	if len(titles) > 0 {
+		byNorm := make(map[string][]SongRecord)
+		for start := 0; start < len(titles); start += sqlInChunkSize {
+			end := min(start+sqlInChunkSize, len(titles))
+			chunk := titles[start:end]
+			args := make([]any, len(chunk))
+			for i, t := range chunk {
+				args[i] = t
+			}
+			rows, err := s.DB.Query(`
+				SELECT id, album_id, artist_id, source_path, cue_index,
+				       track_no, disc_no, title, artist, album, album_artist,
+				       year, genre, duration_sec, start_sec, end_sec,
+				       is_cue_track, suffix, bit_rate, sample_rate, channels,
+				       size_bytes, content_type, file_mtime, created_at, content_fp, mbid
+				FROM songs
+				WHERE title COLLATE NOCASE IN (`+makePlaceholders(len(chunk))+`)
+				ORDER BY id ASC
+			`, args...)
+			if err != nil {
+				return nil, err
+			}
+			batch, err := scanSongs(rows)
+			rows.Close()
+			if err != nil {
+				return nil, err
+			}
+			for _, sg := range batch {
+				mk := normTrackMetaKey(NormalizeMeta(sg.Title), NormalizeMeta(sg.Album), NormalizeMeta(sg.Artist))
+				byNorm[mk] = append(byNorm[mk], sg)
+			}
+		}
+		for _, r := range unresolved {
+			mk := normTrackMetaKey(r.NormTitle, r.NormAlbum, r.NormArtist)
+			if sg, ok := matchSongByNormCandidates(r, byNorm[mk]); ok {
+				out[r.TrackUID] = sg
+			}
 		}
 	}
 	return out, nil
@@ -1079,35 +1379,216 @@ func (s *Store) resolveAlbumUID(a AlbumRecord, create bool) (string, error) {
 	return uid, nil
 }
 
-func (s *Store) resolveAlbumUIDWithIndex(idx *albumIndex, a AlbumRecord, create bool) (string, error) {
-	rd := s.relPath(a.DirPath)
-	if r := idx.matchAlbum(rd, a); r != nil {
-		s.healUserAlbumIfNeeded(r, rd, a)
-		return r.AlbumUID, nil
+// batchLookupUserAlbums resolves a batch of AlbumRecords against user_albums using 3 chunked IN
+// rounds following the exact same cascade order as matchAlbum:
+// (rel_dir, cover_hash) -> (rel_dir, norm_name) -> unique cover_hash -> (norm_name, norm_artist).
+func (s *Store) batchLookupUserAlbums(albums map[int64]AlbumRecord) (map[int64]*userAlbumRow, error) {
+	out := make(map[int64]*userAlbumRow, len(albums))
+	if len(albums) == 0 {
+		return out, nil
 	}
-	if !create {
-		return "", nil
+	remaining := make([]int64, 0, len(albums))
+	for id := range albums {
+		remaining = append(remaining, id)
 	}
-	uid := newUID("a")
-	now := time.Now().UTC().Format(time.RFC3339)
-	r := &userAlbumRow{
-		AlbumUID:   uid,
-		RelDir:     rd,
-		CoverHash:  a.CoverHash,
-		NormName:   NormalizeMeta(a.Name),
-		NormArtist: NormalizeMeta(a.ArtistName),
-		Name:       a.Name,
-		ArtistName: a.ArtistName,
-		Year:       a.Year,
+
+	// 1. (rel_dir, cover_hash) and (rel_dir, norm_name) via idx_user_albums_dir
+	rdMap := make(map[int64]string, len(remaining))
+	rdSeen := make(map[string]struct{})
+	var rds []string
+	for _, id := range remaining {
+		rd := s.relPath(albums[id].DirPath)
+		rdMap[id] = rd
+		if rd != "" {
+			if _, ok := rdSeen[rd]; !ok {
+				rdSeen[rd] = struct{}{}
+				rds = append(rds, rd)
+			}
+		}
 	}
-	if _, err := s.UserDB.Exec(`
-		INSERT INTO user_albums (album_uid, mbid, rel_dir, cover_hash, norm_name, norm_artist, name, artist_name, year, created_at, updated_at)
-		VALUES (?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, r.AlbumUID, r.RelDir, r.CoverHash, r.NormName, r.NormArtist, r.Name, r.ArtistName, r.Year, now, now); err != nil {
-		return "", err
+	if len(rds) > 0 {
+		byDirCover := make(map[string]*userAlbumRow, len(rds))
+		byDirName := make(map[string]*userAlbumRow, len(rds))
+		for start := 0; start < len(rds); start += sqlInChunkSize {
+			end := min(start+sqlInChunkSize, len(rds))
+			chunk := rds[start:end]
+			args := make([]any, len(chunk))
+			for i, v := range chunk {
+				args[i] = v
+			}
+			rows, err := s.UserDB.Query(
+				`SELECT `+userAlbumSelectCols+` FROM user_albums WHERE rel_dir IN (`+makePlaceholders(len(chunk))+`)`,
+				args...,
+			)
+			if err != nil {
+				return nil, err
+			}
+			for rows.Next() {
+				r, err := scanUserAlbumRow(rows)
+				if err != nil {
+					rows.Close()
+					return nil, err
+				}
+				if r.RelDir != "" && r.CoverHash != "" {
+					k := r.RelDir + "\x00" + r.CoverHash
+					if _, exists := byDirCover[k]; !exists {
+						byDirCover[k] = r
+					}
+				}
+				if r.RelDir != "" {
+					k := r.RelDir + "\x00" + r.NormName
+					if _, exists := byDirName[k]; !exists {
+						byDirName[k] = r
+					}
+				}
+			}
+			err = rows.Err()
+			rows.Close()
+			if err != nil {
+				return nil, err
+			}
+		}
+		next := remaining[:0]
+		for _, id := range remaining {
+			al := albums[id]
+			rd := rdMap[id]
+			if rd != "" && al.CoverHash != "" {
+				if r, ok := byDirCover[rd+"\x00"+al.CoverHash]; ok {
+					out[id] = r
+					continue
+				}
+			}
+			if rd != "" {
+				if r, ok := byDirName[rd+"\x00"+NormalizeMeta(al.Name)]; ok {
+					out[id] = r
+					continue
+				}
+			}
+			next = append(next, id)
+		}
+		remaining = next
 	}
-	idx.add(r)
-	return uid, nil
+	if len(remaining) == 0 {
+		return out, nil
+	}
+
+	// 2. Unique cover_hash via idx_user_albums_cover
+	chSeen := make(map[string]struct{})
+	var hashes []string
+	for _, id := range remaining {
+		if ch := albums[id].CoverHash; ch != "" {
+			if _, ok := chSeen[ch]; !ok {
+				chSeen[ch] = struct{}{}
+				hashes = append(hashes, ch)
+			}
+		}
+	}
+	if len(hashes) > 0 {
+		byCover := make(map[string][]*userAlbumRow, len(hashes))
+		for start := 0; start < len(hashes); start += sqlInChunkSize {
+			end := min(start+sqlInChunkSize, len(hashes))
+			chunk := hashes[start:end]
+			args := make([]any, len(chunk))
+			for i, v := range chunk {
+				args[i] = v
+			}
+			rows, err := s.UserDB.Query(
+				`SELECT `+userAlbumSelectCols+` FROM user_albums WHERE cover_hash IN (`+makePlaceholders(len(chunk))+`)`,
+				args...,
+			)
+			if err != nil {
+				return nil, err
+			}
+			for rows.Next() {
+				r, err := scanUserAlbumRow(rows)
+				if err != nil {
+					rows.Close()
+					return nil, err
+				}
+				if r.CoverHash != "" {
+					byCover[r.CoverHash] = append(byCover[r.CoverHash], r)
+				}
+			}
+			err = rows.Err()
+			rows.Close()
+			if err != nil {
+				return nil, err
+			}
+		}
+		next := remaining[:0]
+		for _, id := range remaining {
+			if ch := albums[id].CoverHash; ch != "" && len(byCover[ch]) == 1 {
+				out[id] = byCover[ch][0]
+				continue
+			}
+			next = append(next, id)
+		}
+		remaining = next
+	}
+	if len(remaining) == 0 {
+		return out, nil
+	}
+
+	// 3. Normalized (norm_name, norm_artist) fallback via idx_user_albums_norm
+	nnSeen := make(map[string]struct{})
+	var normNames []string
+	for _, id := range remaining {
+		nn := NormalizeMeta(albums[id].Name)
+		if _, ok := nnSeen[nn]; !ok {
+			nnSeen[nn] = struct{}{}
+			normNames = append(normNames, nn)
+		}
+	}
+	if len(normNames) > 0 {
+		byNorm := make(map[string][]*userAlbumRow)
+		for start := 0; start < len(normNames); start += sqlInChunkSize {
+			end := min(start+sqlInChunkSize, len(normNames))
+			chunk := normNames[start:end]
+			args := make([]any, len(chunk))
+			for i, v := range chunk {
+				args[i] = v
+			}
+			rows, err := s.UserDB.Query(
+				`SELECT `+userAlbumSelectCols+` FROM user_albums WHERE norm_name IN (`+makePlaceholders(len(chunk))+`)`,
+				args...,
+			)
+			if err != nil {
+				return nil, err
+			}
+			for rows.Next() {
+				r, err := scanUserAlbumRow(rows)
+				if err != nil {
+					rows.Close()
+					return nil, err
+				}
+				mk := r.NormName + "\x00" + r.NormArtist
+				byNorm[mk] = append(byNorm[mk], r)
+			}
+			err = rows.Err()
+			rows.Close()
+			if err != nil {
+				return nil, err
+			}
+		}
+		for _, id := range remaining {
+			al := albums[id]
+			cands := byNorm[NormalizeMeta(al.Name)+"\x00"+NormalizeMeta(al.ArtistName)]
+			if len(cands) == 1 {
+				out[id] = cands[0]
+			} else if len(cands) > 1 {
+				var exact []*userAlbumRow
+				for _, c := range cands {
+					if c.Year == al.Year {
+						exact = append(exact, c)
+					}
+				}
+				if len(exact) == 1 {
+					out[id] = exact[0]
+				}
+			}
+		}
+	}
+	return out, nil
 }
 
 // resolveLibraryAlbums is read-only (no self-heal writes on request paths).
@@ -1137,6 +1618,9 @@ func (s *Store) resolveLibraryAlbums() (albumIDToUID map[int64]string, uidToAlbu
 	return albumIDToUID, uidToAlbum, nil
 }
 
+// resolveAlbumUIDsToAlbums resolves a specific set of album_uids into current library.db AlbumRecords
+// using indexed lookups ((dir_path, cover_hash) -> (dir_path, norm_name) -> unique cover_hash -> name COLLATE NOCASE).
+// Never falls back to a full-library table scan when stale/deleted UIDs are present.
 func (s *Store) resolveAlbumUIDsToAlbums(uids []string) (map[string]AlbumRecord, error) {
 	out := make(map[string]AlbumRecord, len(uids))
 	if len(uids) == 0 {
@@ -1157,12 +1641,9 @@ func (s *Store) resolveAlbumUIDsToAlbums(uids []string) (map[string]AlbumRecord,
 	if len(unique) == 0 {
 		return out, nil
 	}
-	uaRows := make(map[string]*userAlbumRow, len(unique))
+	uaRows := make([]*userAlbumRow, 0, len(unique))
 	for start := 0; start < len(unique); start += sqlInChunkSize {
-		end := start + sqlInChunkSize
-		if end > len(unique) {
-			end = len(unique)
-		}
+		end := min(start+sqlInChunkSize, len(unique))
 		chunk := unique[start:end]
 		args := make([]any, len(chunk))
 		for i, u := range chunk {
@@ -1181,7 +1662,7 @@ func (s *Store) resolveAlbumUIDsToAlbums(uids []string) (map[string]AlbumRecord,
 				rows.Close()
 				return nil, err
 			}
-			uaRows[r.AlbumUID] = r
+			uaRows = append(uaRows, r)
 		}
 		err = rows.Err()
 		rows.Close()
@@ -1193,9 +1674,12 @@ func (s *Store) resolveAlbumUIDsToAlbums(uids []string) (map[string]AlbumRecord,
 		return out, nil
 	}
 
-	dirSet := make(map[string]struct{}, len(uaRows))
+	unresolved := uaRows
+
+	// 1. dir_path lookup (hits UNIQUE(dir_path, name) index): match (rel_dir, cover_hash) then (rel_dir, norm_name).
+	dirSet := make(map[string]struct{}, len(unresolved))
 	var dirs []string
-	for _, r := range uaRows {
+	for _, r := range unresolved {
 		if r.RelDir == "" {
 			continue
 		}
@@ -1209,58 +1693,181 @@ func (s *Store) resolveAlbumUIDsToAlbums(uids []string) (map[string]AlbumRecord,
 			}
 		}
 	}
-	byDirName := make(map[string]AlbumRecord, len(uaRows))
-	for start := 0; start < len(dirs); start += sqlInChunkSize {
-		end := start + sqlInChunkSize
-		if end > len(dirs) {
-			end = len(dirs)
-		}
-		chunk := dirs[start:end]
-		args := make([]any, len(chunk))
-		for i, d := range chunk {
-			args[i] = d
-		}
-		rows, err := s.DB.Query(`
-			SELECT id, artist_id, name, artist_name, dir_path, year, genre,
-			       cover_source_type, cover_source_path, cover_hash, song_count, duration_sec, created_at
-			FROM albums WHERE dir_path IN (`+makePlaceholders(len(chunk))+`)
-		`, args...)
-		if err != nil {
-			return nil, err
-		}
-		batch, err := scanAlbums(rows)
-		rows.Close()
-		if err != nil {
-			return nil, err
-		}
-		for _, a := range batch {
-			byDirName[s.relPath(a.DirPath)+"\x00"+NormalizeMeta(a.Name)] = a
-		}
-	}
-
-	unresolved := false
-	for _, r := range uaRows {
-		if r.RelDir != "" {
-			if a, ok := byDirName[r.RelDir+"\x00"+r.NormName]; ok {
-				out[r.AlbumUID] = a
-				continue
+	if len(dirs) > 0 {
+		byDirCover := make(map[string]AlbumRecord, len(unresolved))
+		byDirName := make(map[string]AlbumRecord, len(unresolved))
+		for start := 0; start < len(dirs); start += sqlInChunkSize {
+			end := min(start+sqlInChunkSize, len(dirs))
+			chunk := dirs[start:end]
+			args := make([]any, len(chunk))
+			for i, d := range chunk {
+				args[i] = d
+			}
+			rows, err := s.DB.Query(`
+				SELECT id, artist_id, name, artist_name, dir_path, year, genre,
+				       cover_source_type, cover_source_path, cover_hash, song_count, duration_sec, created_at
+				FROM albums
+				WHERE dir_path IN (`+makePlaceholders(len(chunk))+`)
+				ORDER BY id ASC
+			`, args...)
+			if err != nil {
+				return nil, err
+			}
+			batch, err := scanAlbums(rows)
+			rows.Close()
+			if err != nil {
+				return nil, err
+			}
+			for _, a := range batch {
+				rd := s.relPath(a.DirPath)
+				if rd != "" && a.CoverHash != "" {
+					k := rd + "\x00" + a.CoverHash
+					if _, exists := byDirCover[k]; !exists {
+						byDirCover[k] = a
+					}
+				}
+				if rd != "" {
+					k := rd + "\x00" + NormalizeMeta(a.Name)
+					if _, exists := byDirName[k]; !exists {
+						byDirName[k] = a
+					}
+				}
 			}
 		}
-		unresolved = true
+		next := unresolved[:0]
+		for _, r := range unresolved {
+			if r.RelDir != "" && r.CoverHash != "" {
+				if a, ok := byDirCover[r.RelDir+"\x00"+r.CoverHash]; ok {
+					out[r.AlbumUID] = a
+					continue
+				}
+			}
+			if r.RelDir != "" {
+				if a, ok := byDirName[r.RelDir+"\x00"+r.NormName]; ok {
+					out[r.AlbumUID] = a
+					continue
+				}
+			}
+			next = append(next, r)
+		}
+		unresolved = next
 	}
-	if !unresolved {
+	if len(unresolved) == 0 {
 		return out, nil
 	}
-	_, fullMap, err := s.resolveLibraryAlbums()
-	if err != nil {
-		return nil, err
+
+	// 2. Unique cover_hash lookup (hits idx_albums_cover_hash).
+	chSeen := make(map[string]struct{})
+	var hashes []string
+	for _, r := range unresolved {
+		if r.CoverHash != "" {
+			if _, ok := chSeen[r.CoverHash]; !ok {
+				chSeen[r.CoverHash] = struct{}{}
+				hashes = append(hashes, r.CoverHash)
+			}
+		}
 	}
-	for _, r := range uaRows {
-		if _, ok := out[r.AlbumUID]; ok {
+	if len(hashes) > 0 {
+		byCover := make(map[string][]AlbumRecord, len(hashes))
+		for start := 0; start < len(hashes); start += sqlInChunkSize {
+			end := min(start+sqlInChunkSize, len(hashes))
+			chunk := hashes[start:end]
+			args := make([]any, len(chunk))
+			for i, v := range chunk {
+				args[i] = v
+			}
+			rows, err := s.DB.Query(`
+				SELECT id, artist_id, name, artist_name, dir_path, year, genre,
+				       cover_source_type, cover_source_path, cover_hash, song_count, duration_sec, created_at
+				FROM albums
+				WHERE cover_hash IN (`+makePlaceholders(len(chunk))+`)
+				ORDER BY id ASC
+			`, args...)
+			if err != nil {
+				return nil, err
+			}
+			batch, err := scanAlbums(rows)
+			rows.Close()
+			if err != nil {
+				return nil, err
+			}
+			for _, a := range batch {
+				if a.CoverHash != "" {
+					byCover[a.CoverHash] = append(byCover[a.CoverHash], a)
+				}
+			}
+		}
+		next := unresolved[:0]
+		for _, r := range unresolved {
+			if r.CoverHash != "" && len(byCover[r.CoverHash]) == 1 {
+				out[r.AlbumUID] = byCover[r.CoverHash][0]
+				continue
+			}
+			next = append(next, r)
+		}
+		unresolved = next
+	}
+	if len(unresolved) == 0 {
+		return out, nil
+	}
+
+	// 3. Indexed name metadata fallback (hits idx_albums_name_nocase; no full-library scan).
+	nameSeen := make(map[string]struct{})
+	var names []string
+	for _, r := range unresolved {
+		if r.Name == "" {
 			continue
 		}
-		if a, ok := fullMap[r.AlbumUID]; ok {
-			out[r.AlbumUID] = a
+		key := strings.ToLower(r.Name)
+		if _, ok := nameSeen[key]; !ok {
+			nameSeen[key] = struct{}{}
+			names = append(names, r.Name)
+		}
+	}
+	if len(names) > 0 {
+		byNorm := make(map[string][]AlbumRecord)
+		for start := 0; start < len(names); start += sqlInChunkSize {
+			end := min(start+sqlInChunkSize, len(names))
+			chunk := names[start:end]
+			args := make([]any, len(chunk))
+			for i, v := range chunk {
+				args[i] = v
+			}
+			rows, err := s.DB.Query(`
+				SELECT id, artist_id, name, artist_name, dir_path, year, genre,
+				       cover_source_type, cover_source_path, cover_hash, song_count, duration_sec, created_at
+				FROM albums
+				WHERE name COLLATE NOCASE IN (`+makePlaceholders(len(chunk))+`)
+				ORDER BY id ASC
+			`, args...)
+			if err != nil {
+				return nil, err
+			}
+			batch, err := scanAlbums(rows)
+			rows.Close()
+			if err != nil {
+				return nil, err
+			}
+			for _, a := range batch {
+				mk := NormalizeMeta(a.Name) + "\x00" + NormalizeMeta(a.ArtistName)
+				byNorm[mk] = append(byNorm[mk], a)
+			}
+		}
+		for _, r := range unresolved {
+			cands := byNorm[r.NormName+"\x00"+r.NormArtist]
+			if len(cands) == 1 {
+				out[r.AlbumUID] = cands[0]
+			} else if len(cands) > 1 {
+				var exact []AlbumRecord
+				for _, a := range cands {
+					if a.Year == r.Year {
+						exact = append(exact, a)
+					}
+				}
+				if len(exact) == 1 {
+					out[r.AlbumUID] = exact[0]
+				}
+			}
 		}
 	}
 	return out, nil
@@ -1285,33 +1892,119 @@ func (s *Store) loadUserArtistIndex() (map[string]*userArtistRow, error) {
 	return out, rows.Err()
 }
 
-func (s *Store) resolveArtistUIDWithIndex(idx map[string]*userArtistRow, a ArtistRecord, create bool) (string, error) {
-	nn := NormalizeMeta(a.Name)
-	if r, ok := idx[nn]; ok {
-		if r.Name != a.Name {
-			now := time.Now().UTC().Format(time.RFC3339)
-			if _, err := s.UserDB.Exec(`UPDATE user_artists SET name = ?, updated_at = ? WHERE artist_uid = ?`, a.Name, now, r.ArtistUID); err != nil {
-				slog.Warn("user_artists self-heal update failed", "artist_uid", r.ArtistUID, "name", a.Name, "err", err)
-			} else {
-				r.Name = a.Name
+// resolveArtistUIDsToArtists resolves a specific set of artist_uids into current library.db ArtistRecords
+// using indexed lookups on user_artists(artist_uid) and artists(name COLLATE NOCASE).
+func (s *Store) resolveArtistUIDsToArtists(uids []string) (map[string]ArtistRecord, error) {
+	out := make(map[string]ArtistRecord, len(uids))
+	if len(uids) == 0 {
+		return out, nil
+	}
+	seen := make(map[string]struct{}, len(uids))
+	unique := make([]string, 0, len(uids))
+	for _, u := range uids {
+		if u == "" {
+			continue
+		}
+		if _, ok := seen[u]; ok {
+			continue
+		}
+		seen[u] = struct{}{}
+		unique = append(unique, u)
+	}
+	if len(unique) == 0 {
+		return out, nil
+	}
+
+	uaRows := make([]*userArtistRow, 0, len(unique))
+	for start := 0; start < len(unique); start += sqlInChunkSize {
+		end := min(start+sqlInChunkSize, len(unique))
+		chunk := unique[start:end]
+		args := make([]any, len(chunk))
+		for i, u := range chunk {
+			args[i] = u
+		}
+		rows, err := s.UserDB.Query(
+			`SELECT artist_uid, mbid, norm_name, name FROM user_artists WHERE artist_uid IN (`+makePlaceholders(len(chunk))+`)`,
+			args...,
+		)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			r := &userArtistRow{}
+			if err := rows.Scan(&r.ArtistUID, &r.MBID, &r.NormName, &r.Name); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			uaRows = append(uaRows, r)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	if len(uaRows) == 0 {
+		return out, nil
+	}
+
+	nameSeen := make(map[string]struct{}, len(uaRows))
+	names := make([]string, 0, len(uaRows))
+	for _, r := range uaRows {
+		for _, cand := range []string{r.Name, r.NormName} {
+			if cand == "" {
+				continue
+			}
+			key := strings.ToLower(cand)
+			if _, ok := nameSeen[key]; !ok {
+				nameSeen[key] = struct{}{}
+				names = append(names, cand)
 			}
 		}
-		return r.ArtistUID, nil
 	}
-	if !create {
-		return "", nil
+	if len(names) == 0 {
+		return out, nil
 	}
-	uid := newUID("r")
-	now := time.Now().UTC().Format(time.RFC3339)
-	r := &userArtistRow{ArtistUID: uid, NormName: nn, Name: a.Name}
-	if _, err := s.UserDB.Exec(`
-		INSERT INTO user_artists (artist_uid, mbid, norm_name, name, created_at, updated_at)
-		VALUES (?, '', ?, ?, ?, ?)
-	`, r.ArtistUID, r.NormName, r.Name, now, now); err != nil {
-		return "", err
+
+	byNorm := make(map[string]ArtistRecord, len(names))
+	for start := 0; start < len(names); start += sqlInChunkSize {
+		end := min(start+sqlInChunkSize, len(names))
+		chunk := names[start:end]
+		args := make([]any, len(chunk))
+		for i, n := range chunk {
+			args[i] = n
+		}
+		rows, err := s.DB.Query(
+			`SELECT id, name, album_count FROM artists WHERE name COLLATE NOCASE IN (`+makePlaceholders(len(chunk))+`) ORDER BY id ASC`,
+			args...,
+		)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var a ArtistRecord
+			if err := rows.Scan(&a.ID, &a.Name, &a.AlbumCount); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			nn := NormalizeMeta(a.Name)
+			if _, exists := byNorm[nn]; !exists {
+				byNorm[nn] = a
+			}
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
 	}
-	idx[nn] = r
-	return uid, nil
+
+	for _, r := range uaRows {
+		if a, ok := byNorm[r.NormName]; ok {
+			out[r.ArtistUID] = a
+		}
+	}
+	return out, nil
 }
 
 func (s *Store) lookupUserArtistRow(name string) (*userArtistRow, error) {

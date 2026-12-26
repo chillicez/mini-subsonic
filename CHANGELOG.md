@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.10.4 (2026-12-27)
+
+### 中文
+- **数据库与跨库身份查询性能优化**：
+  - **消除陈旧 UID 全库回退**：重构 `resolveTrackUIDsToSongs` 与 `resolveAlbumUIDsToAlbums`，完全移除全库 `resolveLibraryTracks`/`resolveLibraryAlbums` 回退；新增 `idx_albums_name_nocase` 索引，未命中快速路径时改走索引化元数据查询，找不到即跳过已删除曲目/专辑。
+  - **批量化用户偏好查询与空偏好短路**：`GetSongPrefsForIDs` 与 `GetAlbumPrefsForIDs` 改为分块 `IN` 批量解析（`batchLookupUserTracks` / `batchLookupUserAlbums`），消除大列表 N+1 点查，并对无收藏/评分/播放统计的用户增加单条 `EXISTS` 提前短路。
+  - **补齐剩余全量加载路径**：`handleGetAlbum` 与 `handleGetArtist` 改用按需 `GetAlbumPrefsForIDs` / `GetArtistPrefsForIDs`；`ListStarredArtists` 改用索引化 `resolveArtistUIDsToArtists`；`ListPlaylistCooccurringSongs` 改用 `resolveTrackUIDsToSongs`；`LookupSongUserPrefsForSongs` 直接复用 `GetSongPrefsForIDs`。
+- **身份匹配、播放与扫描正确性修复**：
+  - 统一 `resolveTrackUIDsToSongs` 与 `matchSong`/`lookupUserTrackRow` 的级联优先级（`MBID → ContentFP → (source_path, cue_index) → 元数据`），保留首次命中语义，并在两端均为非空且冲突的 `MBID` 时阻止旧路径串绑。
+  - `cueSheetToPendingSongs` 清空 CUE 分轨继承的整轨容器 `MBID`，同时在查询侧对 CUE 分轨跳过 `MBID` 匹配，彻底隔离同碟分轨的收藏、评分与播放统计。
+  - 兼容 `0.10.2` 扫描指纹：关闭 `read_external_cue` 时比较指纹自动忽略旧版末尾 `|losslesscue=N`，避免升级首扫触发全库重 probe。
+  - 无损源请求相同无损格式并携带 `maxBitRate`（如 FLAC 请求 `format=flac&maxBitRate=128`）时直接直出，不再走 ffmpeg 重编码；流复制日志 `bitrate_kbps` 同步使用归零后的 `cacheBR`。
+  - `handleScrobble` 补齐 `GetSongsByIDs` 错误检查与日志输出，不再静默吞错。
+- **CLI、仓库卫生与代码清理**：
+  - `serve` 与 `scan` 子命令补齐 `-lossless-cue-min-minutes` 参数；修复传入 `-db` 时未同步更新 `UserDBPath` 导致仍打开默认 `user.db` 的问题。
+  - 删除无调用死代码（`ParseExternalCueForFile`、`resolveTrackUIDWithIndex`、`resolveAlbumUIDWithIndex`、`resolveArtistUIDWithIndex`），脱敏测试 IP，`.gitignore` 增加本地配置文件忽略规则，更新 `README.md` 与 `ServerVersion` 为 `0.10.4`，补充 `0.10.4` 回归测试。
+
+### English
+- **Database & Cross-DB Query Performance**:
+  - **Eliminated full-library fallback on stale UIDs**: Rewrote `resolveTrackUIDsToSongs` and `resolveAlbumUIDsToAlbums` to remove `resolveLibraryTracks`/`resolveLibraryAlbums` fallbacks, added `idx_albums_name_nocase`, and switched metadata fallback to indexed queries that cleanly skip deleted items.
+  - **Batched preference lookups & empty-user short-circuit**: Replaced per-item N+1 lookups in `GetSongPrefsForIDs` and `GetAlbumPrefsForIDs` with chunked `IN` batch resolution (`batchLookupUserTracks` / `batchLookupUserAlbums`) and an `EXISTS` short-circuit for users without preferences.
+  - **Removed remaining full-table paths**: Switched `handleGetAlbum`/`handleGetArtist` to scoped `Get*PrefsForIDs`, `ListStarredArtists` to indexed `resolveArtistUIDsToArtists`, `ListPlaylistCooccurringSongs` to `resolveTrackUIDsToSongs`, and `LookupSongUserPrefsForSongs` to `GetSongPrefsForIDs`.
+- **Identity, Streaming & Scanner Fixes**:
+  - Unified `resolveTrackUIDsToSongs` cascade order (`MBID -> ContentFP -> (source_path, cue_index) -> metadata`) with `matchSong`/`lookupUserTrackRow`, preserving first-hit semantics and preventing conflicting non-empty MBIDs from colliding on reused paths.
+  - Cleared container `MBID` on CUE split tracks in `cueSheetToPendingSongs` and skipped MBID matching for CUE tracks so split tracks never share user preferences.
+  - Added backward-compatible `scanFingerprint` matching for `0.10.2` (`|losslesscue=N`) when `read_external_cue=false` to avoid an unnecessary full re-probe on upgrade.
+  - Allowed lossless sources targeting the same lossless format with `maxBitRate` (e.g. FLAC + `format=flac&maxBitRate=128`) to stream directly without ffmpeg re-encoding; aligned stream-copy log `bitrate_kbps` with normalized `cacheBR`.
+  - Checked and logged `GetSongsByIDs` errors in `handleScrobble` instead of silently ignoring them.
+- **CLI, Hygiene & Cleanup**:
+  - Added `-lossless-cue-min-minutes` to `serve` and `scan`; fixed `-db` flag in `serve`/`scan` to also update `UserDBPath` alongside `DBPath`.
+  - Removed unused dead code (`ParseExternalCueForFile`, `resolve*UIDWithIndex`), sanitized test IP, updated `.gitignore` for local configs, updated `README.md` and `ServerVersion` to `0.10.4`, and added `0.10.4` regression tests.
+
 ## 0.10.3 (2026-12-25)
 
 ### 中文

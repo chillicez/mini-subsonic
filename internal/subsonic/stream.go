@@ -327,15 +327,16 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		reqFormat = s.currentCfg().TranscodeFormat
 	}
 
+	sameLosslessDirect := isLosslessSong(*song) && reqFormat != "" && strings.EqualFold(reqFormat, song.Suffix)
 	sameFormatDirect := !song.IsCueTrack && !needsLosslessDecode(song.Suffix) && !isMpc && timeOffset == 0 &&
-		reqFormat != "" && strings.EqualFold(reqFormat, song.Suffix) && noDownscale
+		reqFormat != "" && strings.EqualFold(reqFormat, song.Suffix) && (noDownscale || sameLosslessDirect)
 
 	needsSliceOrTranscode := song.IsCueTrack ||
 		needsLosslessDecode(song.Suffix) ||
 		isMpc ||
 		timeOffset > 0 ||
 		(!sameFormatDirect && reqFormat != "" && reqFormat != "raw") ||
-		(maxBitRate > 0 && (song.BitRate == 0 || maxBitRate < song.BitRate))
+		(!sameLosslessDirect && maxBitRate > 0 && (song.BitRate == 0 || maxBitRate < song.BitRate))
 
 	// Record sticky delivery decision on actual GET requests.
 	if r.Method != http.MethodHead && (!explicitClientParams || s.currentCfg().TranscodeOverride) {
@@ -529,10 +530,7 @@ func (s *Server) streamWithFFmpeg(w http.ResponseWriter, r *http.Request, song *
 		return
 	}
 
-	logBitRate := maxBitRate
-	if outFormat == "flac" {
-		logBitRate = 0
-	}
+	logBitRate := cacheBR
 
 	// File-backed transcode/CUE cache: enables exact Content-Length, Accept-Ranges: bytes (206),
 	// and full seekbar support in Android ExoPlayer (Symfonium / SubsonicPlayer).

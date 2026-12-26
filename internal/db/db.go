@@ -75,6 +75,7 @@ CREATE TABLE IF NOT EXISTS meta (
 
 CREATE INDEX IF NOT EXISTS idx_artists_name_nocase ON artists(name COLLATE NOCASE);
 CREATE INDEX IF NOT EXISTS idx_albums_artist_id    ON albums(artist_id);
+CREATE INDEX IF NOT EXISTS idx_albums_name_nocase  ON albums(name COLLATE NOCASE);
 CREATE INDEX IF NOT EXISTS idx_albums_year         ON albums(year);
 CREATE INDEX IF NOT EXISTS idx_albums_genre        ON albums(genre COLLATE NOCASE);
 CREATE INDEX IF NOT EXISTS idx_songs_album_order   ON songs(album_id, disc_no, track_no, id);

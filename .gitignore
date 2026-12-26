@@ -9,6 +9,8 @@ cache/transcode/*
 
 # Local config & secrets
 config/config.toml
+config.local.toml
+docker-compose.local*.yml
 .env
 
 # Toolchains & build artifacts

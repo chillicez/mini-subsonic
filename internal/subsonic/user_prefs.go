@@ -146,7 +146,12 @@ func (s *Server) handleScrobble(w http.ResponseWriter, r *http.Request) {
 
 	ids := parseIDList(r.Form["id"])
 	times := r.Form["time"]
-	songsByID, _ := s.store.GetSongsByIDs(ids)
+	songsByID, err := s.store.GetSongsByIDs(ids)
+	if err != nil {
+		slog.Error("scrobble lookup songs failed", "user", user, "count", len(ids), "err", err)
+		s.writeResponse(w, r, errResponse(0, err.Error()))
+		return
+	}
 	for i, id := range ids {
 		sgVal, ok := songsByID[id]
 		if !ok {

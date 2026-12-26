@@ -314,19 +314,6 @@ func cueBaseFilename(p string) string {
 	return p
 }
 
-// ParseExternalCueForFile reads cuePath and checks whether it is a single-FILE CUE whose FILE
-// directive matches targetAudioFilename (case-insensitive). Returns (sheet, matched, err).
-func ParseExternalCueForFile(cuePath, targetAudioFilename string, totalDurationSec float64) (*CueSheet, bool, error) {
-	sheet, target, err := parseExternalCueSingleFile(cuePath, totalDurationSec)
-	if err != nil {
-		return nil, false, err
-	}
-	if sheet == nil || !strings.EqualFold(target, targetAudioFilename) {
-		return nil, false, nil
-	}
-	return sheet, true, nil
-}
-
 // parseExternalCueSingleFile reads and decodes cuePath once, returning (sheet, fileTarget, err)
 // only when the CUE references a single FILE directive.
 func parseExternalCueSingleFile(cuePath string, totalDurationSec float64) (*CueSheet, string, error) {
